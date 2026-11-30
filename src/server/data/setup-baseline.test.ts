@@ -13,6 +13,7 @@ import type { DataContext } from "./context";
 import type { Result } from "./result";
 import type { Staple } from "../../domain/trip";
 import * as service from "./service";
+import { saveStaples } from "./staple-store";
 
 let current: DataContext;
 vi.mock("./runtime", () => ({ getDataContext: async () => current }));
@@ -141,6 +142,43 @@ describe("captured complete setup membership", () => {
       state: "completed",
     });
     expect(await saveStaplesSetupAction([], [])).toMatchObject({ ok: true, staples: [] });
+  });
+
+  it("reviews all 101 existing revisions before letting a skipped account save a trimmed list", async () => {
+    ok(await service.skipStaplesSetup(current));
+    const rows = Array.from({ length: 101 }, (_, index) => ({
+      ...staple,
+      id: `custom-${index}`,
+      name: `Custom ${index}`,
+    }));
+    await saveStaples(ctx.db as unknown as Db, OWNER.userId, rows.slice(0, 100));
+    const extra = rows[100];
+    expect(await write(extra)).toHaveLength(101);
+
+    const reviewed = await getStaplesSetupAction();
+    expect(reviewed).toMatchObject({ ok: true, state: "skipped", reminderDismissed: false });
+    if (!reviewed.ok) throw new Error(reviewed.code);
+    expect(reviewed.staples).toHaveLength(101);
+    const keep = (entries: Staple[]) => entries.filter((entry) => entry.id !== extra.id);
+    const extraRead = reviewed.staples.find((entry) => entry.id === extra.id)!;
+    await write({ ...extraRead, qty: 2 });
+    const before = await snapshot();
+    expect(
+      await saveStaplesSetupAction(keep(reviewed.staples), baseline(reviewed.staples)),
+    ).toEqual({ ok: false, code: "STALE" });
+    expect(await snapshot()).toEqual(before);
+
+    const refreshed = await getStaplesSetupAction();
+    if (!refreshed.ok) throw new Error(refreshed.code);
+    expect(await saveStaplesSetupAction(refreshed.staples, baseline(refreshed.staples))).toEqual({
+      ok: false,
+      code: "INVALID_INPUT",
+    });
+    expect(await snapshot()).toEqual(before);
+    expect(
+      await saveStaplesSetupAction(keep(refreshed.staples), baseline(refreshed.staples)),
+    ).toMatchObject({ ok: true, state: "completed", staples: keep(refreshed.staples) });
+    expect(await read()).toEqual(keep(refreshed.staples));
   });
 
   it.each([

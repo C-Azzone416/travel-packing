@@ -289,6 +289,7 @@ export const stapleExpectation = z
 /** Complete captured membership, independent of the edited selection. Empty is explicit and valid. */
 export const saveStaplesSetupInput = z.object({
   staples: z.array(stapleInput).max(100),
+  // Direct writes can leave more than 100 existing rows. Compare all of them even when Setup trims the list.
   baseline: z
     .array(
       z
@@ -298,7 +299,6 @@ export const saveStaplesSetupInput = z.object({
         })
         .strict(),
     )
-    .max(100)
     .superRefine((entries, ctx) => {
       if (
         new Set(entries.map((entry) => entry.semanticId)).size !== entries.length ||
