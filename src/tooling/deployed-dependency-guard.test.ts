@@ -20,7 +20,7 @@ function fixture() {
   const functionConfig = {
     handler: "index.js",
     runtime: "nodejs22.x",
-    architecture: "x64",
+    architecture: "arm64",
     launcherType: "Nodejs",
     filePathMap: map,
   };
@@ -40,6 +40,20 @@ function problems(f: ReturnType<typeof fixture>) {
 describe("deployed dependency guard", () => {
   it("accepts a clean function, map and trace", () => {
     expect(problems(fixture())).toEqual([]);
+  });
+  it("rejects a symlinked function config even with another valid map", () => {
+    const f = fixture();
+    const dir = `${f.output}/functions/hidden.func`;
+    f.write(`${dir}/___next_launcher.cjs`, "module.exports = 1");
+    f.write(`${dir}/neutral.json`, {
+      ...f.functionConfig,
+      architecture: "arm64",
+      handler: "___next_launcher.cjs",
+      filePathMap: { x: "node_modules/tar/index.js" },
+    });
+    f.write("node_modules/tar/index.js", "module.exports = 1");
+    symlinkSync("neutral.json", join(f.root, dir, ".vc-config.json"));
+    expect(problems(f)).toContain("unsupported metadata symlink");
   });
   for (const name of [
     "tar",

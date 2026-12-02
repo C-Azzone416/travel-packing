@@ -134,6 +134,17 @@ export function scan(workspaceRoot: string, outputDir: string): Result {
     }
   }
   function visit(path: string, inOutput: boolean): void {
+    try {
+      if (
+        /\/(?:\.vc-config\.json|[^/]*\.prerender-config\.json|[^/]*\.nft\.json)$/.test(path) &&
+        lstatSync(path).isSymbolicLink()
+      ) {
+        problem("unsupported metadata symlink");
+        return;
+      }
+    } catch {
+      /* checked reports missing references */
+    }
     const real = checked(path, inOutput ? output : root);
     if (!real) return;
     if (
