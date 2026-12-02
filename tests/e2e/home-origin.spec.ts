@@ -69,5 +69,6 @@ for (const width of [1280, 390]) {
     await page.reload();
     await expect(map.first()).toBeVisible();
     await expect(unavailable).toHaveCount(0);
+    await expect(map.first()).toHaveAttribute("aria-label", /Seattle/);
   });
 }
