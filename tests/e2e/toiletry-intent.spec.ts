@@ -56,6 +56,10 @@ test(
     const action = serverActionId("src/features/trips/trip-actions.ts", "addToiletryItemAction");
     const sent: { action: string; body: string }[] = [];
     let lose = true;
+    let releaseReply!: () => void;
+    const replyGate = new Promise<void>((resolve) => {
+      releaseReply = resolve;
+    });
     await page.route("**/*", async (route: Route) => {
       const request = route.request();
       if (request.headers()["next-action"] !== action) return route.fallback();
@@ -63,6 +67,7 @@ test(
       if (!lose) return route.fallback();
       lose = false;
       await route.fetch(); // reaches the server; an HTTP 200 alone proves nothing, the database read below does
+      await replyGate;
       await route.abort("failed");
     });
     await openSanDiego(page);
@@ -73,7 +78,33 @@ test(
     await sheet.getByLabel("Quantity").fill("2");
     await sheet.getByRole("radio", { name: /Remember for future trips/ }).check();
     await sheet.getByLabel("Item name").press("Enter");
+    const focusRecord: unknown[] = [];
+    async function recordFocus(stage: string) {
+      const state = await page.evaluate(() => {
+        const active = document.activeElement as HTMLElement | null;
+        return {
+          tag: active?.tagName,
+          html: active?.outerHTML,
+          inside: Boolean(active?.closest('[role="dialog"]')),
+          disabled: Boolean(active?.matches(":disabled")),
+        };
+      });
+      focusRecord.push({ stage, ...state });
+      writeFileSync(test.info().outputPath("focus.json"), JSON.stringify(focusRecord, null, 2));
+      expect({ inside: state.inside, disabled: state.disabled }, stage).toEqual({
+        inside: true,
+        disabled: false,
+      });
+    }
+    await expect(sheet.getByLabel("Item name")).toBeDisabled();
+    await recordFocus("pending before first Tab");
+    for (let press = 0; press < 8; press += 1) {
+      await page.keyboard.press(press % 3 === 2 ? "Shift+Tab" : "Tab");
+      await recordFocus(`pending traversal ${press}`);
+    }
+    releaseReply();
     await expect(sheet.getByText(/Couldn’t confirm this item was added/)).toBeVisible();
+    await recordFocus("failure before first Tab");
     expect(sent).toHaveLength(1);
 
     // The first request committed: its receipt, one item and one Staple are in the database before any Retry.
@@ -118,17 +149,9 @@ test(
       await expect(control).toBeDisabled();
     // Tab stays inside the sheet and never lands on a disabled control.
     const retry = sheet.getByRole("button", { name: "Retry adding" });
-    await retry.focus();
     for (let press = 0; press < 8; press += 1) {
       await page.keyboard.press(press % 3 === 2 ? "Shift+Tab" : "Tab");
-      const where = await page.evaluate(() => {
-        const active = document.activeElement as HTMLElement | null;
-        return {
-          inside: Boolean(active?.closest('[role="dialog"]')),
-          disabled: Boolean(active?.matches(":disabled")),
-        };
-      });
-      expect(where, `press ${press}`).toEqual({ inside: true, disabled: false });
+      await recordFocus(`failure traversal ${press}`);
     }
     expect(sent).toHaveLength(1);
 
@@ -145,5 +168,8 @@ test(
     await expectPacking(page);
     await openCube(page, "Toiletries");
     await expect(page.locator("[data-item-id]").filter({ hasText: "Native wash" })).toHaveCount(1);
+    const reloaded = await committed(ownerId, tripId, intentId);
+    writeFileSync(test.info().outputPath("after-reload.json"), JSON.stringify(reloaded, null, 2));
+    expect(reloaded).toEqual(first);
   },
 );

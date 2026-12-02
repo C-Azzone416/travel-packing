@@ -48,6 +48,7 @@ export function AddToiletryForm({
   const [busy, setBusy] = useState(false);
   const [failure, setFailure] = useState<"final" | "unsure" | null>(null);
   const alive = useRef(true);
+  const form = useRef<HTMLFormElement>(null);
   // This opening's one frozen intent (#553): the same id and request on every Retry, local or top-bar.
   const operation = useRef<{
     retired: boolean;
@@ -120,6 +121,11 @@ export function AddToiletryForm({
     };
     // Registered synchronously: a second submit can arrive before React renders the disabled state.
     operation.current = op;
+    if (form.current?.contains(document.activeElement))
+      form.current
+        .closest("[role=dialog]")
+        ?.querySelector<HTMLButtonElement>("[data-modal-close]")
+        ?.focus();
     send(op);
   }
 
@@ -142,7 +148,7 @@ export function AddToiletryForm({
       description="Create a normal toiletry checklist item."
       onClose={close}
     >
-      <form className="form-grid" onSubmit={submit} noValidate autoComplete="off">
+      <form ref={form} className="form-grid" onSubmit={submit} noValidate autoComplete="off">
         <label className="field">
           Item name
           <input
@@ -210,7 +216,7 @@ export function AddToiletryForm({
             <p>
               {failure === "final"
                 ? "Couldn’t complete this request. Close and review your list before adding again."
-                : "Couldn’t confirm this item was added. Retry sends the same request and adds it at most once. If you close instead, it may already be on your list."}
+                : "Couldn’t confirm this item was added. Retry sends the same request and adds it at most once. It may already be saved. If you close, reload the list before adding again."}
             </p>
             {failure === "unsure" ? (
               <Button disabled={busy} onClick={() => send()}>
