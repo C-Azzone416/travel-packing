@@ -54,12 +54,12 @@ test(
   async ({ page }) => {
     const ownerId = `e2e-${ownerEmailFor(test.info().project.name)}`;
     const action = serverActionId("src/features/trips/trip-actions.ts", "addToiletryItemAction");
-    const sent: { headers: Record<string, string>; body: string }[] = [];
+    const sent: { action: string; body: string }[] = [];
     let lose = true;
     await page.route("**/*", async (route: Route) => {
       const request = route.request();
       if (request.headers()["next-action"] !== action) return route.fallback();
-      sent.push({ headers: request.headers(), body: request.postData() ?? "" });
+      sent.push({ action, body: request.postData() ?? "" });
       if (!lose) return route.fallback();
       lose = false;
       await route.fetch(); // reaches the server; an HTTP 200 alone proves nothing, the database read below does
