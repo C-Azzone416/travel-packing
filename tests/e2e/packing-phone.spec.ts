@@ -34,6 +34,7 @@ async function zoomText(page: Page) {
       page.evaluate(() => parseFloat(getComputedStyle(document.documentElement).fontSize)),
     )
     .toBeGreaterThanOrEqual(31.9);
+  await expect(phoneLayout(page)).toHaveAttribute("data-zoomed", "true");
 }
 
 test(
@@ -263,8 +264,14 @@ for (const [size, zoom] of [
       if (zoom) await zoomText(page);
       const add = page.getByRole("button", { name: "Add an item to Clothing" });
       await expect(add).toBeVisible();
-      const panel = (await page.locator("[data-cube]").boundingBox())!;
-      const box = (await add.boundingBox())!;
+      const { panel, box } = await add.evaluate((button) => {
+        const cube = button.closest("[data-cube]")!;
+        const rect = (node: Element) => {
+          const { x, y, width, height } = node.getBoundingClientRect();
+          return { x, y, width, height };
+        };
+        return { panel: rect(cube), box: rect(button) };
+      });
       expect(box.height).toBeGreaterThanOrEqual(43.5);
       expect(box.y).toBeGreaterThanOrEqual(panel.y);
       expect(box.y + box.height).toBeLessThanOrEqual(panel.y + panel.height + 1);
