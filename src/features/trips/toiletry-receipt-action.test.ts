@@ -5,7 +5,6 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { createMigratedDb, resetData } from "@/server/db/__fixtures__/db";
 import type { Db } from "@/server/db/retention";
-import { purgeDeletedBefore } from "@/server/db/retention";
 import {
   createFakeAuth,
   makeContext,
@@ -295,7 +294,8 @@ describe("toiletry creation receipts through the action (#553)", () => {
     expect(await washes()).toHaveLength(1);
 
     expect((await service.removeTrip(current!, { tripId: trip.id })).ok).toBe(true);
-    await purgeDeletedBefore(db(), new Date("2999-01-01T00:00:00Z"), OWNER.userId);
+    // A hard purge deletes the soft-deleted trip row (src/server/db/retention.ts); user paths may not import the helper.
+    await ctx.client.query(`DELETE FROM trips WHERE id = $1 AND deleted_at IS NOT NULL`, [trip.id]);
     expect(await rows(`SELECT 1 FROM toiletry_creation_receipts`)).toEqual([]);
   });
 
