@@ -65,7 +65,7 @@ type Dialog =
       days: number;
       destination: string;
     }
-  | { kind: "add-toiletry"; name?: string; qty?: number }
+  | { kind: "add-toiletry"; generation: number; name?: string; qty?: number }
   | { kind: "save-list" }
   | { kind: "bag" }
   | { kind: "trip"; tab: EditTripTab };
@@ -630,7 +630,7 @@ export function TripScreen({
   const addToCube = (cube: Cube, name: string): Promise<AddOutcome> => {
     // Toiletries items gate the bag step, so they go through the Bathroom form.
     if (cube === "toiletries") {
-      setDialog({ kind: "add-toiletry", name, qty: 1 });
+      setDialog({ kind: "add-toiletry", generation: ++editorGeneration.current, name, qty: 1 });
       return Promise.resolve({ ok: true });
     }
     const category = categoryForCube(cube);
@@ -777,7 +777,9 @@ export function TripScreen({
         gate={gate}
         onPlace={() => setDialog({ kind: "bag" })}
         onUndo={() => void act(() => source.undoBagPlacement(tripId))}
-        onAddItem={() => setDialog({ kind: "add-toiletry" })}
+        onAddItem={() =>
+          setDialog({ kind: "add-toiletry", generation: ++editorGeneration.current })
+        }
       />
     );
 
@@ -997,18 +999,14 @@ export function TripScreen({
       ) : null}
       {dialog?.kind === "add-toiletry" ? (
         <AddToiletryForm
+          key={dialog.generation}
           destination={trip.destination}
           initialName={dialog.name}
           initialQty={dialog.qty}
           saving={submitting}
           onClose={close}
-          onAdd={(item) =>
-            void act(() => source.addToiletryItem(tripId, item), {
-              modal: true,
-              staples: item.scope === "remember",
-              after: close,
-            })
-          }
+          onSave={(item) => source.addToiletryItem(tripId, item)}
+          onWrite={(write, retryable, after) => void act(write, { modal: true, retryable, after })}
         />
       ) : null}
       {dialog?.kind === "trip" ? (

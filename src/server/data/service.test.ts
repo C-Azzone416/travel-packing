@@ -207,6 +207,7 @@ const OPERATIONS: Operation[] = [
     "addToiletryItemToTrip",
     (tripId) =>
       service.addToiletryItemToTrip(context(), {
+        intentId: crypto.randomUUID(),
         tripId,
         name: "Floss",
         qty: 1,
@@ -765,6 +766,7 @@ describe("item operations", () => {
     const trip = await packedTrip({ ready: true });
     const result = data(
       await service.addToiletryItemToTrip(context(), {
+        intentId: crypto.randomUUID(),
         tripId: trip.id,
         name: "  Floss ",
         qty: 2,
@@ -794,6 +796,7 @@ describe("item operations", () => {
     const before = data(await service.listStaplesForOwner(context())).length;
     data(
       await service.addToiletryItemToTrip(context(), {
+        intentId: crypto.randomUUID(),
         tripId: trip.id,
         name: "Floss",
         qty: 1,
@@ -2202,6 +2205,7 @@ describe("input bounds are enforced exactly at the limit", () => {
       "added Bathroom item qty",
       (n: number) =>
         service.addToiletryItemToTrip(context(), {
+          intentId: crypto.randomUUID(),
           tripId,
           name: "x",
           qty: n,
@@ -2216,6 +2220,7 @@ describe("input bounds are enforced exactly at the limit", () => {
       "added Bathroom item name length",
       (n: number) =>
         service.addToiletryItemToTrip(context(), {
+          intentId: crypto.randomUUID(),
           tripId,
           name: "n".repeat(n),
           qty: 1,

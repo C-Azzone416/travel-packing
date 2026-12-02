@@ -94,6 +94,7 @@ describe("direct memory Staples revision contract", () => {
             newId: () => "qa-razor",
           });
           await source.addToiletryItem("san-diego", {
+            intentId: crypto.randomUUID(),
             name: "Razor",
             qty: 1,
             packLast: false,

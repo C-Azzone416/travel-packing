@@ -85,6 +85,7 @@ async function arrange() {
   const snapshot = await seedTrip(ctx.db as unknown as Db, OWNER.userId);
   const result = data(
     await service.addToiletryItemToTrip(current, {
+      intentId: crypto.randomUUID(),
       tripId: trip.id,
       name: "Travel wash",
       qty: 1,
