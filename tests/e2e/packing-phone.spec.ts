@@ -3,6 +3,7 @@ import { expectAccessible } from "./helpers/a11y";
 import { signInAsOwner } from "./helpers/auth";
 import { DEVICE } from "./helpers/device";
 import { cubeNav, itemRow, openCube } from "./helpers/packing";
+import { serverActionId } from "./helpers/server-action";
 
 // The phone Packing view "Pack mode" (#386), below 1024px: header and counts, the cube bar, the filters and the pencil, the open
 // cube in the suitcase, "All in" and "Next", the fixed-height layout and its fallback, and every width band the redesign names
@@ -157,12 +158,33 @@ test(
   "All in packs the rest of the cube in one change, and it survives a reload",
   DEVICE,
   async ({ page }) => {
+    // Opening the trip also reads weather in the background (#587): settings, then the suggestions, one server action after the
+    // other on the same POST /trips/ path. The test holds the real settings read, starts listening, then lets it go, so the
+    // suggestions read is always sent while listening and the count below must tell it apart from the write.
+    const action = (file: string, name: string) => serverActionId(`src/features/${file}`, name);
+    const settingsRead = action("settings/weather-actions.ts", "getWeatherSettingsAction");
+    const suggestionsRead = action("trips/trip-actions.ts", "listWeatherSuggestionsAction");
+    const write = action("trips/trip-actions.ts", "setPackedManyAction");
+    let release = () => {};
+    const released = new Promise<void>((resolve) => (release = resolve));
+    let held = 0;
+    await page.route("**/trips/**", async (route) => {
+      if (route.request().headers()["next-action"] !== settingsRead) return route.fallback();
+      held += 1;
+      await released;
+      await route.continue();
+    });
     await open(page);
-    const writes: string[] = [];
+    await expect.poll(() => held, "the trip's weather settings read is held").toBe(1);
+    const actions: string[] = [];
     page.on("request", (request) => {
       if (request.method() === "POST" && new URL(request.url()).pathname.startsWith("/trips/"))
-        writes.push(request.url());
+        actions.push(request.headers()["next-action"] ?? "");
     });
+    release();
+    await expect
+      .poll(() => actions, "the suggestions read is sent after listening")
+      .toEqual([suggestionsRead]);
     const boxes = page.locator("[data-cube] li[data-item-id] input[type=checkbox]");
     const before = await boxes.evaluateAll((nodes) =>
       nodes.map((node) => (node as HTMLInputElement).checked),
@@ -172,12 +194,15 @@ test(
     await expect(page.locator(".toast-region")).toContainText(/Packed \d+ items/);
     await expect(allIn(page)).toBeDisabled();
     await expect(page.getByRole("button", { name: /^Next: / })).toBeFocused();
-    // One write for the whole cube, not one per row.
-    expect(writes).toHaveLength(1);
+    // One write for the whole cube, not one per row; and every POST seen is accounted for, so the filter cannot hide one.
+    expect(actions.filter((id) => id === write)).toHaveLength(1);
+    expect(actions).toEqual([suggestionsRead, write]);
     expect(
       await boxes.evaluateAll((nodes) => nodes.every((node) => (node as HTMLInputElement).checked)),
     ).toBe(true);
     await page.reload();
+    // The reloaded trip is drawn from a fresh read (#587): wait for the same rows, or every() below is true of an empty list.
+    await expect(boxes).toHaveCount(before.length);
     expect(
       await page
         .locator("[data-cube] li[data-item-id] input[type=checkbox]")
