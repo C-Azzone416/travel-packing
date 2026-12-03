@@ -4,7 +4,7 @@
   "private": true,
   "description": "The Vercel CLI the deploy workflow runs, with its whole dependency graph locked and integrity-hashed (#208). Not part of the app.",
   "dependencies": {
-    "vercel": "64.5.0"
+    "vercel": "68.3.0"
   },
   "overrides": {
     "tar": "7.5.22",
