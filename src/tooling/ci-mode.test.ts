@@ -18,6 +18,7 @@ const good: CiRun = {
   status: "completed",
   conclusion: "success",
   headSha: HEAD,
+  databaseId: 1,
   createdAt: "2026-10-19T10:00:00Z",
 };
 const candidate = (changes: Partial<Candidate> = {}): Candidate => ({

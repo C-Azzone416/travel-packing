@@ -8,6 +8,7 @@ const run = (changes: Partial<CiRun> = {}): CiRun => ({
   conclusion: "success",
   headSha: SHA,
   createdAt: "2026-10-19T10:00:00Z",
+  databaseId: 1,
   ...changes,
 });
 
@@ -81,4 +82,61 @@ describe("ciVerdict", () => {
       ).ok,
     ).toBe(false);
   });
+
+  it("selects the higher ID for tied timestamps in either input order", () => {
+    const old = run({ databaseId: 10, conclusion: "cancelled" });
+    const newer = run({ databaseId: 11 });
+    for (const runs of [
+      [old, newer],
+      [newer, old],
+    ]) {
+      expect(ciVerdict(runs, SHA)).toEqual({ ok: true });
+    }
+  });
+
+  it.each([
+    { conclusion: "cancelled" },
+    { conclusion: "failure" },
+    { status: "in_progress", conclusion: null },
+    { status: "queued", conclusion: null },
+  ])("rejects a newer non-success tied run in either order: %o", (changes) => {
+    const old = run({ databaseId: 10 });
+    const newer = run({ databaseId: 11, ...changes });
+    for (const runs of [
+      [old, newer],
+      [newer, old],
+    ]) {
+      expect(ciVerdict(runs, SHA).ok).toBe(false);
+    }
+  });
+
+  it("uses timestamp before ID and ignores newer runs on another head", () => {
+    const later = run({ databaseId: 1, createdAt: "2026-10-19T11:00:00Z" });
+    const earlier = run({ databaseId: 99, conclusion: "failure" });
+    const other = run({
+      headSha: OTHER,
+      createdAt: "2026-10-19T12:00:00Z",
+      conclusion: "failure",
+    });
+    for (const runs of [
+      [earlier, later, other],
+      [other, later, earlier],
+    ]) {
+      expect(ciVerdict(runs, SHA)).toEqual({ ok: true });
+    }
+  });
+
+  it.each([undefined, 0, -1, 1.5, Number.MAX_SAFE_INTEGER + 1, 10])(
+    "rejects ambiguous tied IDs (%s)",
+    (id) => {
+      const first = run({ databaseId: 10 });
+      const second = run({ databaseId: id as number });
+      for (const runs of [
+        [first, second],
+        [second, first],
+      ]) {
+        expect(ciVerdict(runs, SHA).ok).toBe(false);
+      }
+    },
+  );
 });
