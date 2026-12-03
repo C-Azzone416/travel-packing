@@ -8,11 +8,12 @@ export interface ScopeChoiceProps {
   destination: string;
   value: Scope;
   onChange: (scope: Scope) => void;
+  disabled?: boolean;
 }
 
 // A two-option radio group, not a select (design's #16 gap 6): "This trip only" is the default, and
 // "Remember for future trips" changes staples, never an existing trip.
-export function ScopeChoice({ legend, destination, value, onChange }: ScopeChoiceProps) {
+export function ScopeChoice({ legend, destination, value, onChange, disabled }: ScopeChoiceProps) {
   const name = useId();
   return (
     <fieldset className="scope-choice">
@@ -24,6 +25,7 @@ export function ScopeChoice({ legend, destination, value, onChange }: ScopeChoic
             name={name}
             value="this-trip"
             checked={value === "this-trip"}
+            disabled={disabled}
             onChange={() => onChange("this-trip")}
           />
           <span>
@@ -37,6 +39,7 @@ export function ScopeChoice({ legend, destination, value, onChange }: ScopeChoic
             name={name}
             value="remember"
             checked={value === "remember"}
+            disabled={disabled}
             onChange={() => onChange("remember")}
           />
           <span>

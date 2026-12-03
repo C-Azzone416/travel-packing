@@ -23,6 +23,8 @@ Design basis: plan §18 "Suggested logical data sets" and §20 items 5–6 (item
 | `framebriar_redemptions` | (feedback, #259)    | A started, uncommitted invitation redemption: its attempt id, written before the network call. One per account.                      |
 | _(recently deleted)_     | —                   | Not a table: `trips.deleted_at` (see Recoverable delete).                                                                            |
 
+`toiletry_creation_receipts` (#553) holds one row per committed Bathroom-item creation; see the section at the end.
+
 Export/backup metadata (the last logical data set) is not modelled; it waits on the export decisions in plan §19.
 
 ## ER summary
@@ -34,6 +36,7 @@ users 1──* trips ──* trip_items ──1 trip_item_progress
                ├──1 trip_preferences
                ├──* trip_stops            (unique (trip_id, position))
                ├──* weather_suggestions   (unique (trip_id, semantic id))
+               ├──* toiletry_creation_receipts (key (owner_id, intent_id))
                └── copied_from ──> trips   (self reference, ON DELETE SET NULL)
 ```
 
@@ -142,6 +145,7 @@ These reveal where and when someone travels. Keep them out of logs, analytics, f
 | `trip_items.name` (and staple names)                                             | Packing habits                                                                                                                                      |
 | `trip_preferences.*`                                                             | Packing habits                                                                                                                                      |
 | `weather_suggestions.label`                                                      | Tied to a trip's timing                                                                                                                             |
+| `toiletry_creation_receipts.original_*`                                          | Packing habits, as `trip_items.name`; kept until the trip is purged or the account deleted                                                          |
 
 `users.id` and `owner_id` identify the account holder.
 
@@ -275,3 +279,18 @@ defaults to the route, "Lisbon → Porto"), and `arrive_date` / `leave_date`.
   was re-keyed in place (`weather-umbrella`) and still carries its legacy `label`. Entry points:
   `listTripWeatherSuggestions` / `setTripWeatherSuggestion`, both owner-scoped (another owner's trip is `NOT_FOUND`).
 - Raw weather is not stored anywhere.
+
+## Bathroom-item creation receipts (#553)
+
+- The Add Bathroom item sheet freezes one `intentId` (uuid) with the trip, name, quantity, Pack last and scope before the
+  first request; its Retry and the top-bar Retry send exactly that. A new opening is a new intent.
+- `addToiletryItemToTrip` looks the receipt up under the owner and trip locks, before any write. Same trip and request:
+  the current trip and Staples come back with no writes and no signals, even if the item was since edited, packed or
+  removed. Any difference (another trip, name, quantity, Pack last or scope) is `STALE` with nothing written. A missing
+  `intentId` is `INVALID_INPUT` for both scopes. The receipt is written in the same transaction as the item and Staple.
+- The id is not authorization: the owner comes from the session, and another owner's same id is independent.
+- Rows are never edited. A soft-deleted trip is `NOT_FOUND` and keeps its receipts for restore; a purge or account
+  deletion cascades them. There is no TTL: one row per successful add. Existing items have no receipt (no backfill).
+- Rollout: requests sent by an older client or served by an older server have no receipt and gain no protection; an old
+  client's add is refused until it reloads. Rolling `0016` back drops every receipt, so outstanding Retries lose the
+  guarantee even if the table is recreated.

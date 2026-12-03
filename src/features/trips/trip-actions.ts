@@ -261,6 +261,7 @@ export async function addToiletryItemAction(
   return command((context) =>
     service.addToiletryItemToTrip(context, {
       tripId,
+      intentId: item.intentId,
       name: item.name,
       qty: item.qty,
       packLast: item.packLast,

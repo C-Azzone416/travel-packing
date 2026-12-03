@@ -63,6 +63,7 @@ import { fail, type Result } from "./result";
 import { run, refuse, type OwnerScope } from "./run";
 import * as inputs from "./schemas";
 import { assertStapleRevision, listStaples, saveStaples } from "./staple-store";
+import { toiletryReceipts } from "./toiletry-receipts";
 import { curatedResolver } from "../locations/resolver";
 import { round2 } from "../locations/open-meteo";
 import type { Appearance } from "../../domain/appearance";
@@ -151,6 +152,10 @@ function mutateTrip<Input extends { tripId: string }>(
   raw: unknown,
   apply: (trip: StoredTrip, input: Input, staples: Staple[]) => Mutation,
   guard?: (scope: OwnerScope, input: Input) => Promise<void>,
+  receipt?: {
+    committed: (scope: OwnerScope, input: Input) => Promise<boolean>;
+    record: (scope: OwnerScope, input: Input) => Promise<void>;
+  },
 ): Promise<Result<TripResult>> {
   return run(context, schema, raw, async (scope, input) =>
     scope.db.transaction(async (tx) => {
@@ -160,6 +165,8 @@ function mutateTrip<Input extends { tripId: string }>(
       const current = await mustLoad(txScope, input.tripId);
       const staples = await listStaples(txScope.db, txScope.ownerId, { lock: true });
       await guard?.(txScope, input);
+      // A Retry of a creation that already committed (#553): the current trip and Staples, no writes and no signals.
+      if (await receipt?.committed(txScope, input)) return { trip: current, staples };
       const next = apply(current, input, staples);
       const savedAt = await saveTripAt(txScope.db, txScope.ownerId, next.trip);
       if (!savedAt) refuse(fail("NOT_FOUND"));
@@ -168,6 +175,7 @@ function mutateTrip<Input extends { tripId: string }>(
       if (next.staples && next.staples !== staples) {
         await saveStaples(txScope.db, txScope.ownerId, next.staples);
       }
+      await receipt?.record(txScope, input);
       return {
         trip: next.trip,
         signals: next.signals,
@@ -279,16 +287,22 @@ export function removeItemFromTrip(context: DataContext, input: unknown) {
 }
 
 export function addToiletryItemToTrip(context: DataContext, input: unknown) {
-  return mutateTrip(context, inputs.addToiletryItemInput, input, (trip, request, staples) =>
-    unwrapItemOp(
-      addToiletryItem(trip, staples, {
-        id: `toiletry-${crypto.randomUUID()}`,
-        name: request.name,
-        qty: request.qty,
-        packLast: request.packLast,
-        scope: request.scope,
-      }),
-    ),
+  return mutateTrip(
+    context,
+    inputs.addToiletryItemInput,
+    input,
+    (trip, request, staples) =>
+      unwrapItemOp(
+        addToiletryItem(trip, staples, {
+          id: `toiletry-${crypto.randomUUID()}`,
+          name: request.name,
+          qty: request.qty,
+          packLast: request.packLast,
+          scope: request.scope,
+        }),
+      ),
+    undefined,
+    toiletryReceipts,
   );
 }
 

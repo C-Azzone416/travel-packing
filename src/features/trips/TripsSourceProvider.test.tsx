@@ -149,7 +149,13 @@ describe("TripsSourceProvider", () => {
   describe("the default wiring: every source method calls exactly its own action, once, with its arguments", () => {
     const rememberedExpected = { rowId: "00000000-0000-4000-8000-000000000001", version: 3 };
     const edit = { name: "Shades", qty: 2, timing: "main", scope: "this-trip" } as const;
-    const toiletry = { name: "Face wash", qty: 1, packLast: false, scope: "this-trip" } as const;
+    const toiletry = {
+      intentId: "6f1c2a4e-8b3d-4c5e-9f7a-1b2c3d4e5f60",
+      name: "Face wash",
+      qty: 1,
+      packLast: false,
+      scope: "this-trip",
+    } as const;
     const config = {
       laundry: true,
       spare: true,
