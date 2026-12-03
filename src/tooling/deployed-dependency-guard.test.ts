@@ -55,6 +55,13 @@ describe("deployed dependency guard", () => {
     symlinkSync("neutral.json", join(f.root, dir, ".vc-config.json"));
     expect(problems(f)).toContain("unsupported metadata symlink");
   });
+  it("rejects a symlinked dependency trace sidecar", () => {
+    const f = fixture();
+    f.write(".next/app.trace.json", f.trace);
+    rmSync(join(f.root, ".next/app.js.nft.json"));
+    symlinkSync("app.trace.json", join(f.root, ".next/app.js.nft.json"));
+    expect(problems(f)).toContain("unsupported metadata symlink");
+  });
   for (const name of [
     "tar",
     "vercel",
