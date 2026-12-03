@@ -22,7 +22,7 @@ const runs = JSON.parse(
     "--commit",
     sha,
     "--json",
-    "status,conclusion,headSha,createdAt",
+    "status,conclusion,headSha,createdAt,databaseId",
   ]),
 ) as CiRun[];
 const verdict = ciVerdict(runs, sha);
