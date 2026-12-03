@@ -19,5 +19,8 @@ results.sarif
 /.mcp.json
 /CLAUDE.md
 /AGENTS.md
+/.claude/
 /.codex/
 /.agents/
+/.clubhouse/
+/.clubhouse-*

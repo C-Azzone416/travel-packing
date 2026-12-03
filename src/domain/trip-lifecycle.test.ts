@@ -401,6 +401,50 @@ describe("buildTrip", () => {
     expect(byId(trip, "toothpaste")?.groupId).toBe(TOILETRY_GROUP_ID);
   });
 
+  it("uses the last canonical staple's placement before applying bathroom fallback", () => {
+    const base = { ...STAPLES[2], name: "Toothbrush" };
+    const explicit = { ...base, id: "toothbrush", cube: "misc" as const, groupId: "custom" };
+    const alias = { ...base, id: "last-toothbrush", cube: "toiletries" as const };
+    const build = (staples: Staple[]) =>
+      buildTrip("X", null, "2030-04-01", "2030-04-05", CONFIG, staples, makeDeps());
+
+    const explicitWins = build([alias, explicit]);
+    expect(
+      explicitWins.items.filter((item) => ["toothbrush", "last-toothbrush"].includes(item.id)),
+    ).toHaveLength(1);
+    expect(byId(explicitWins, "toothbrush")).toMatchObject({ cube: "misc", groupId: "custom" });
+    expect(byId(build([explicit, alias]), "last-toothbrush")).toMatchObject({
+      cube: "toiletries",
+      groupId: null,
+    });
+    expect(
+      byId(build([explicit, { ...base, id: "last-toothbrush" }]), "last-toothbrush")?.groupId,
+    ).toBe(TOILETRY_GROUP_ID);
+    expect(byId(build([{ ...base, id: "toothbrush" }, explicit]), "toothbrush")).toMatchObject({
+      cube: "misc",
+      groupId: "custom",
+    });
+    expect(byId(build([explicit, { ...base, id: "toothbrush" }]), "toothbrush")?.groupId).toBe(
+      TOILETRY_GROUP_ID,
+    );
+
+    const list = [{ ...byId(explicitWins, "toothbrush")!, groupId: null }];
+    const saved = buildTrip(
+      "X",
+      null,
+      "2030-04-01",
+      "2030-04-05",
+      CONFIG,
+      [alias, explicit],
+      makeDeps(),
+      null,
+      undefined,
+      undefined,
+      list,
+    );
+    expect(saved.items).toEqual(list);
+  });
+
   it("tags the default Bathroom names as toiletry contents and drops stale groups from matched staples", () => {
     const trip = savedTrip({}, [
       {
