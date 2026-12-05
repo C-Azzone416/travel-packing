@@ -148,6 +148,9 @@ jobs:
       - name: The build output has server functions
         run: npx tsx scripts/check-build-output.ts
 
+      - name: Check deployed dependencies
+        run: npx tsx scripts/check-deployed-dependencies.ts
+
       - name: No test-only code in the build
         run: npm run check:no-e2e-in-build
 

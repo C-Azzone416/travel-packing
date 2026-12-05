@@ -30,7 +30,7 @@ const lookups: Lookups = {
       "--commit",
       sha,
       "--json",
-      "status,conclusion,headSha,createdAt",
+      "status,conclusion,headSha,createdAt,databaseId",
     ]);
     return JSON.parse(out) as CiRun[];
   },
