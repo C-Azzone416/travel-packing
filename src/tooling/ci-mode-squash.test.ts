@@ -83,6 +83,7 @@ const green = (headSha: string): CiRun => ({
   status: "completed",
   conclusion: "success",
   headSha,
+  databaseId: 1,
   createdAt: "2026-10-20T01:00:00Z",
 });
 

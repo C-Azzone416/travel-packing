@@ -36,8 +36,32 @@ test.describe("pills and panels", DEVICE, () => {
     await expect(tabs.nth(0)).toHaveAttribute("aria-selected", "true");
     await expect(page.getByRole("tabpanel")).toHaveAttribute("aria-labelledby", "home-tab-pack");
     const tag = page.getByRole("region", { name: "San Diego" });
+    await expect(tag.locator('[data-luggage-tag="compact"]')).toHaveCount(1);
     await expect(tag).toContainText("NEXT TRIP · 23–27 Oct · 4 nights");
     await expect(tag).toContainText("7 days");
+  });
+
+  test("compact trip identity and its menu remain usable across every panel", async ({ page }) => {
+    await openHome(page);
+    const tag = page.getByRole("region", { name: "San Diego" });
+    const menuButton = page.getByRole("button", { name: "More actions for San Diego" });
+    for (const name of [/^Pack/, /^Weather/, /^Future/, /^Stamps/]) {
+      await pill(page, name).click();
+      await expect(tag).toBeVisible();
+      await expect(tag).toContainText("San Diego");
+      await expect(tag).toContainText("23–27 Oct · 4 nights");
+      await expect(tag).toContainText("7 days");
+      await expect(menuButton).toBeVisible();
+    }
+
+    await menuButton.focus();
+    await expect(menuButton).toBeFocused();
+    await menuButton.press("Enter");
+    const firstItem = page.getByRole("menuitem", { name: "Edit trip" });
+    await expect(firstItem).toBeFocused();
+    await firstItem.press("Escape");
+    await expect(menuButton).toBeFocused();
+    await expect(page.getByRole("menu")).toHaveCount(0);
   });
 
   test("New trip stays in the header across all four panels and returns cleanly", async ({
@@ -273,3 +297,39 @@ for (const width of [195, 320, 390] as const) {
     );
   }
 }
+
+test(
+  "history: Home detail Back retains scroll and selection before ordinary Pack Back",
+  DEVICE,
+  async ({ page }) => {
+    await openHome(page);
+    await pill(page, /^Stamps/).click();
+    await page.setViewportSize({ width: 390, height: 400 });
+    const sticker = page.getByRole("button", {
+      name: "San Diego, Oct 2026, upcoming, not inked yet",
+      exact: true,
+    });
+    await expect(sticker).toBeVisible();
+    await page.evaluate(() => window.scrollTo(0, 150));
+    expect(await page.evaluate(() => scrollY)).toBe(150);
+    const before = await page.evaluate(() => history.state);
+    await sticker.evaluate((node: HTMLElement) => node.focus({ preventScroll: true }));
+    await page.keyboard.press("Enter");
+    await expect(page.getByRole("dialog")).toBeVisible();
+    expect(await page.evaluate(() => history.state)).toMatchObject(before);
+    await page.goBack();
+    await expect(page.getByRole("dialog")).toHaveCount(0);
+    await expect(sticker).toBeFocused();
+    await expect(sticker).toHaveAttribute("aria-pressed", "true");
+    expect(await page.evaluate(() => scrollY)).toBe(150);
+    await page.goForward();
+    await expect(page.getByRole("dialog")).toBeVisible();
+    await page.keyboard.press("Escape");
+    await expect(page.getByRole("dialog")).toHaveCount(0);
+    await expect(sticker).toBeFocused();
+    expect(await page.evaluate(() => scrollY)).toBe(150);
+    await page.goBack();
+    await expect(page).toHaveURL(/\/$/);
+    await expect(pill(page, /^Pack/)).toHaveAttribute("aria-selected", "true");
+  },
+);
