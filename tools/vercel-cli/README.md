@@ -17,12 +17,17 @@ if any locked package has no integrity hash or comes from outside the npm regist
 
 ## Overrides
 
-The 64.5.0 graph shipped with known advisories in transitive packages (`tar`, `js-yaml`, `minimatch`, `path-to-regexp`, `smol-toml`,
+The 64.5.0 graph (and the 68.x graph, which adds `@vercel/cli-support`) shipped with known advisories in transitive packages (`tar`, `js-yaml`, `minimatch`, `path-to-regexp`, `smol-toml`,
 `ajv`, `undici`, `zod`). `package.json` `overrides` pins each to a fixed release without changing the CLI version: same-major for
 the first six, `undici` (5.x copies) to 6.29.1 and `zod` to 4.6.6 (a major jump), which brought `npm audit` to 0 findings. `@fastify/busboy`
 drops out of the graph with `undici` 6. After any change here, prove it from the lock: `npm ci --ignore-scripts`, `vercel --version`,
 `vercel build --help`, `vercel deploy --help`, and an offline `vercel build` of the app. Re-check the overrides on every CLI upgrade;
 drop any the new release no longer needs.
+
+Since 68.x the `vercel` package is a launcher around a per-platform native binary (`@vercel/vc-native-*`, optional dependencies, all in the lock
+with integrity hashes). `npm ci --ignore-scripts` installs the one for the runner; `@vercel/cli-support` (the JS CLI, with the long
+transitive graph the overrides cover) is only used on platforms without a native binary. The lock is the full multi-platform one, written
+by npm 11: npm 10 `--package-lock-only` prunes it to the host platform, and npm 10 `npm ci` installs the full one correctly.
 
 The lock must install on the npm that ships with the Node in `.nvmrc` (npm 10), not only on a newer local npm: a keyed override
 such as `undici@^5` left a lock npm 10 refused (`Missing: undici@5.29.0 from lock file`). Write the lock with that npm

@@ -5,7 +5,7 @@ import { deployTargetProblems } from "./deploy-target";
 const ESC = String.fromCharCode(27);
 const cyan = (text: string) => `${ESC}[36m${text}${ESC}[39m`;
 const PRODUCTION = [
-  "Vercel CLI 64.5.0 (Node.js 22.23.3)",
+  "Vercel CLI 68.10.0",
   "Retrieving project…",
   "Deploying team/travel-packing",
   `  Inspect         ${cyan("https://vercel.com/team/travel-packing/abc")}`,
@@ -41,7 +41,7 @@ describe("deployTargetProblems: a preview run", () => {
     expect(deployTargetProblems("preview", "Preview: https://x.vercel.app")).toHaveLength(1);
   });
 
-  it.each([[""], ["Vercel CLI 64.5.0\nDeploying…"], ["the word Production in prose, no URL"]])(
+  it.each([[""], ["Vercel CLI 68.10.0\nDeploying…"], ["the word Production in prose, no URL"]])(
     "refuses output that does not say what was created (%j): the target is unknown",
     (output) => {
       expect(deployTargetProblems("preview", output)).toEqual([
