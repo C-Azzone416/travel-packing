@@ -30,7 +30,7 @@ permissions:
   actions: read # to read the `ci` result for this commit
 
 env:
-  VERCEL_CLI_VERSION: 64.5.0 # pinned (never a moving tag)
+  VERCEL_CLI_VERSION: 68.10.0 # pinned (never a moving tag)
   PREVIEW_ALIAS: travel-packing-preview.vercel.app # the one stable Preview address (also PREVIEW_ORIGIN in request-origin.ts)
   PRODUCTION_ALIAS: packed-smart.vercel.app # the public Production address: smoke-tested only after it is proven to serve THIS deployment (#207)
   VERCEL_ORG_ID: ${{ vars.VERCEL_ORG_ID }}

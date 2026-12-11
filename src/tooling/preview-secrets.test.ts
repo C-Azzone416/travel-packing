@@ -14,7 +14,7 @@ import {
   readBack,
 } from "./preview-secrets";
 
-// The reader `vercel build` uses (Vercel CLI 64.5.0 bundles dotenv@4.0.0), copied verbatim as an independent oracle so
+// The reader `vercel build` uses (Vercel CLI 68.10.0 bundles dotenv@4.0.0), copied verbatim as an independent oracle so
 // these tests do not just agree with our own parseEnvFile.
 function dotenv4Parse(src: string): Record<string, string> {
   const obj: Record<string, string> = {};

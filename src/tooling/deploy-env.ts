@@ -276,7 +276,7 @@ export function parseEnvFile(text: string): Env {
 }
 
 /**
- * Reads the file `vercel pull` writes exactly the way `vercel build` does. Vercel CLI 64.5.0 loads it with
+ * Reads the file `vercel pull` writes exactly the way `vercel build` does. Vercel CLI 68.10.0 loads it with
  * dotenv 4.0.0 (a line-by-line KEY=value reader). In particular a double-quoted value turns the two characters `\n` into
  * a newline, one quote is stripped from each end, the result is trimmed, and `export KEY=...` and `#` comment lines are
  * not assignments. Checking what the build will actually see is the point, so keep this in step with the pinned CLI.

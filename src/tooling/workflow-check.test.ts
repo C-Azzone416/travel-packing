@@ -651,7 +651,7 @@ describe("checkDeployWorkflow: each rule fails when its line is broken", () => {
     ],
     [
       "an unpinned CLI",
-      mutate("VERCEL_CLI_VERSION: 64.5.0", "VERCEL_CLI_VERSION: latest"),
+      mutate("VERCEL_CLI_VERSION: 68.10.0", "VERCEL_CLI_VERSION: latest"),
       /must be pinned/,
     ],
     ["a moving tag install", `${deploy}\nrun: npm i vercel@latest\n`, /@latest/],
@@ -666,7 +666,7 @@ describe("checkDeployWorkflow: each rule fails when its line is broken", () => {
     ],
     [
       "an ad-hoc install of vercel",
-      `${deploy}\n        run: npm install vercel@64.5.0\n`,
+      `${deploy}\n        run: npm install vercel@68.10.0\n`,
       /must not be installed with npm install or globally/,
     ],
     [
@@ -1474,19 +1474,19 @@ describe("checkVercelCliLock", () => {
     ],
     [
       "a package.json at another version",
-      pkg.replace("64.5.0", "65.2.0"),
+      pkg.replace("68.10.0", "69.0.0"),
       lock,
       /must depend on exactly vercel at the version the workflow pins/,
     ],
     [
       "a package.json with a range",
-      pkg.replace('"64.5.0"', '"^64.5.0"'),
+      pkg.replace('"68.10.0"', '"^68.10.0"'),
       lock,
       /must depend on exactly vercel/,
     ],
     [
       "a package.json with another dependency",
-      pkg.replace('"vercel": "64.5.0"', '"vercel": "64.5.0", "left-pad": "1.3.0"'),
+      pkg.replace('"vercel": "68.10.0"', '"vercel": "68.10.0", "left-pad": "1.3.0"'),
       lock,
       /must depend on exactly vercel/,
     ],
@@ -1502,7 +1502,7 @@ describe("checkVercelCliLock", () => {
   });
 
   it("fails when the workflow does not pin a version", () => {
-    const unpinned = deploy.replace("VERCEL_CLI_VERSION: 64.5.0", "VERCEL_CLI_VERSION: latest");
+    const unpinned = deploy.replace("VERCEL_CLI_VERSION: 68.10.0", "VERCEL_CLI_VERSION: latest");
     expect(checkVercelCliLock(unpinned, pkg, lock).join("\n")).toMatch(
       /does not pin VERCEL_CLI_VERSION/,
     );
