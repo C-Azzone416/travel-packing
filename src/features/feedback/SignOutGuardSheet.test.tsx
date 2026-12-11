@@ -105,6 +105,15 @@ async function setup(
   return { signOut, order, outbox, server, left, attempt, held, user: userEvent.setup() };
 }
 
+/**
+ * Focus moves in effects (ModalSheet's open and close, the guard's Try again). React flushes those after the DOM commit, so a
+ * `findBy`/`getBy` that sees the new DOM can run before them under load: wait for the focus, never read it at once.
+ */
+const focusIs = (get: () => HTMLElement | null | undefined) =>
+  waitFor(() => expect(document.activeElement).toBe(get()));
+const focusedText = (text: string) =>
+  waitFor(() => expect(document.activeElement?.textContent).toBe(text));
+
 const signOutButton = () => screen.getByRole("button", { name: "Sign out" });
 const names = () =>
   within(screen.getByRole("dialog"))
@@ -152,7 +161,7 @@ describe.each<Entry>(["nav", "settings"])("sign-out warning from %s", (entry) =>
     );
     expect(screen.getByRole("button", { name: "Sign out anyway" }).className).toContain("danger");
     expect(screen.getByRole("button", { name: "Send now" }).className).toBe("button");
-    expect(document.activeElement).toBe(screen.getByRole("button", { name: "Stay signed in" }));
+    await focusIs(() => screen.getByRole("button", { name: "Stay signed in" }));
     expect(screen.queryByRole("button", { name: "Close dialog" })).toBeNull();
   });
 
@@ -180,12 +189,12 @@ describe.each<Entry>(["nav", "settings"])("sign-out warning from %s", (entry) =>
     await t.user.click(signOutButton());
     await t.user.click(await screen.findByRole("button", { name: "Stay signed in" }));
     expect(screen.queryByRole("dialog")).toBeNull();
-    expect(document.activeElement).toBe(signOutButton());
+    await focusIs(signOutButton);
     await t.user.click(signOutButton());
     await screen.findByRole("dialog");
     await t.user.keyboard("{Escape}");
     expect(screen.queryByRole("dialog")).toBeNull();
-    expect(document.activeElement).toBe(signOutButton());
+    await focusIs(signOutButton);
     expect(t.order).toEqual([]);
     expect(t.signOut).not.toHaveBeenCalled();
   });
@@ -202,7 +211,7 @@ describe.each<Entry>(["nav", "settings"])("sign-out warning from %s", (entry) =>
     const t = await setup({ entry, unsent: 2 });
     await t.user.click(signOutButton());
     await screen.findByRole("dialog");
-    expect(document.activeElement?.textContent).toBe("Stay signed in");
+    await focusedText("Stay signed in");
     await t.user.tab();
     expect(document.activeElement?.textContent).toBe("Send now");
     await t.user.tab();
@@ -260,7 +269,7 @@ describe.each<Entry>(["nav", "settings"])("sign-out warning from %s", (entry) =>
     expect(within(screen.getByRole("dialog")).getByRole("alert").textContent).toContain(
       "Some reports couldn’t be sent yet. They’re still on this device.",
     );
-    expect(document.activeElement).toBe(again);
+    await focusIs(() => again);
     expect(t.signOut).not.toHaveBeenCalled();
     expect(t.order).toEqual([]);
     // Stay clears the alert for next time; the async form action must commit its reopening.
@@ -420,7 +429,7 @@ describe.each<Entry>(["nav", "settings"])("sign-out warning from %s", (entry) =>
     expect(screen.getByText("You’re offline, so these can’t be sent right now.")).toBeTruthy();
     expect(names()).toEqual(["Sign out anyway", "Stay signed in"]);
     expect(screen.getByRole("button", { name: "Stay signed in" }).className).toBe("button");
-    expect(document.activeElement).toBe(screen.getByRole("button", { name: "Stay signed in" }));
+    await focusIs(() => screen.getByRole("button", { name: "Stay signed in" }));
   });
 });
 
