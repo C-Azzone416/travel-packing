@@ -1,4 +1,5 @@
 import { mkdirSync } from "node:fs";
+import { inDays } from "./helpers/dates";
 import { expect, test, type Page } from "@playwright/test";
 import { ownerEmailFor, signInAsOwner } from "./helpers/auth";
 import { setOwnerHomeCity, setTripDates } from "./helpers/database";
@@ -7,8 +8,6 @@ import { setOwnerHomeCity, setTripDates } from "./helpers/database";
 // is saved the same trip starts from it, on the next load and after navigating back from Settings. Seed trips have no origin.
 // Run with HOME_ORIGIN_SHOTS=<folder> to also save the screenshots for design review.
 const SHOTS = process.env.HOME_ORIGIN_SHOTS;
-const inDays = (count: number) =>
-  new Date(Date.now() + count * 86_400_000).toISOString().slice(0, 10);
 const ownerId = () => `e2e-${ownerEmailFor(test.info().project.name)}`;
 const SEATTLE = {
   id: "us-wa-seattle",

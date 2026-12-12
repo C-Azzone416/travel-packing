@@ -1,4 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
+import { dayOfMonthIn } from "./helpers/dates";
 import { expectAccessible } from "./helpers/a11y";
 import { DEVICE } from "./helpers/device";
 import {
@@ -190,9 +191,8 @@ for (const width of [195, 320] as const) {
       await fake("/__weather-set?variant=scorching");
       const title = "Big trip to sunny Cairo town";
       // 13 days out, back after the month turns: forecast days, then a typical stretch across the month end.
-      const dayAt = (offset: number) => new Date(Date.now() + offset * 86_400_000).getUTCDate();
       let boundary = 18;
-      while (dayAt(boundary) !== 1) boundary += 1;
+      while (dayOfMonthIn(boundary) !== 1) boundary += 1;
       await createWeatherTrip(page, [{ leave: 13, back: boundary + 1 }], CAIRO, title);
       const pill = await homeAt(page, width);
       await pill.click();

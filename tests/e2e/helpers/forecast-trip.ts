@@ -3,15 +3,13 @@ import { signInAsOwner } from "./auth";
 import { openTripFromHome, planATrip } from "./menu";
 import { pickRoute, reviewAndCreate, setDates, setRouteDates, toList, toWhen } from "./plan";
 import { FAKE_GEOCODER_PORT } from "../support/ports";
+import { dayOfMonthIn, inDays } from "./dates";
 
 // Shared by the daily-forecast specs (#303), which run against the second app (WEATHER_PROVIDER = open-meteo on the
 // local fake, as weather.spec does). The fake serves "varied" weather (rain every third day, snow every fifth) and
 // "scorching" for 3-digit Fahrenheit.
 const FAKE = `http://127.0.0.1:${FAKE_GEOCODER_PORT}`;
 export const fake = (path: string) => fetch(`${FAKE}${path}`).then((response) => response.json());
-
-export const inDays = (count: number) =>
-  new Date(Date.now() + count * 86_400_000).toISOString().slice(0, 10);
 
 export interface Stay {
   leave: number;
@@ -67,10 +65,8 @@ export async function createWeatherTrip(
  * month boundary when the day is late in the month, which is what the long cross-month Usual weather line needs.
  */
 export function daysUntilDayOfMonth(dayOfMonth: number, minAhead: number): number {
-  const now = new Date();
   for (let offset = minAhead; offset < minAhead + 62; offset += 1) {
-    const date = new Date(now.getTime() + offset * 86_400_000);
-    if (date.getUTCDate() === dayOfMonth) return offset;
+    if (dayOfMonthIn(offset) === dayOfMonth) return offset;
   }
   return minAhead;
 }
