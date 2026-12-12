@@ -1,4 +1,5 @@
 import { mkdirSync } from "node:fs";
+import { inDays } from "./helpers/dates";
 import { expect, test, type Page } from "@playwright/test";
 import { ownerEmailFor, signInAsOwner } from "./helpers/auth";
 import { setOwnerAppearance, setOwnerHomeCity } from "./helpers/database";
@@ -18,8 +19,6 @@ test.afterEach(async () => {
 test.use({ baseURL: `http://localhost:${OPEN_METEO_PORT}`, deviceScaleFactor: 1.5 });
 
 const FAKE = `http://127.0.0.1:${FAKE_GEOCODER_PORT}`;
-const inDays = (count: number) =>
-  new Date(Date.now() + count * 86_400_000).toISOString().slice(0, 10);
 const HOME = {
   id: "open-meteo-5809844",
   city: "Seattle",

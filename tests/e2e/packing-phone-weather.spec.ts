@@ -1,4 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
+import { inDays } from "./helpers/dates";
 import { expectAccessible } from "./helpers/a11y";
 import { signInAsOwner } from "./helpers/auth";
 import { DEVICE } from "./helpers/device";
@@ -14,8 +15,6 @@ test.use({
   viewport: { width: 390, height: 844 },
 });
 const FAKE = `http://127.0.0.1:${FAKE_GEOCODER_PORT}`;
-const inDays = (count: number) =>
-  new Date(Date.now() + count * 86_400_000).toISOString().slice(0, 10);
 
 async function tripWithPendingSuggestions(page: Page) {
   await fetch(`${FAKE}/__weather-reset`);

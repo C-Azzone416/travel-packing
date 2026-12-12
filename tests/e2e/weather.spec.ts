@@ -1,4 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
+import { inDays } from "./helpers/dates";
 import { expectAccessible } from "./helpers/a11y";
 import { ownerEmailFor, signInAsOwner } from "./helpers/auth";
 import { markTripReady } from "./helpers/database";
@@ -30,8 +31,6 @@ const fake = (path: string) => fetch(`${FAKE}${path}`).then((response) => respon
 const weatherCalls = async () => (await fake("/__weather-calls")) as unknown[];
 
 // The server picks forecast or typical from its own clock, so trip dates are relative to the real today.
-const inDays = (count: number) =>
-  new Date(Date.now() + count * 86_400_000).toISOString().slice(0, 10);
 
 test.beforeEach(async () => {
   await fake("/__weather-reset");
