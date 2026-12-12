@@ -855,11 +855,20 @@ export function checkCiWorkflow(workflow: string): string[] {
     (m) => `${m[1]}:${m[2]}`,
   );
   if (
-    matrix.join() !== "phone:webkit,desktop:chromium" ||
-    (e2e.match(/- project:/g) ?? []).length !== 2
+    matrix.join() !== "phone:webkit,desktop:chromium,desktop-tz:chromium" ||
+    (e2e.match(/- project:/g) ?? []).length !== 3
   )
     problems.push(
-      "the e2e matrix must be exactly phone on webkit (a real iPhone profile) and desktop on chromium",
+      "the e2e matrix must be exactly phone on webkit (a real iPhone profile), desktop on chromium and desktop-tz on chromium",
+    );
+  if (
+    !/E2E_ZONES:[^\n]*Pacific\/Kiritimati[^\n]*Etc\/GMT\+12/.test(e2e) ||
+    !/TZ="\$runner_tz" E2E_TZ="\$browser_tz" npm run test:e2e/.test(e2e) ||
+    !/\|\| status=1/.test(e2e) ||
+    !/exit "\$status"/.test(e2e)
+  )
+    problems.push(
+      "desktop-tz must run the forecast specs in Pacific/Kiritimati and Etc/GMT+12 (TZ for the runner and server, E2E_TZ for the browser) and fail if either run fails",
     );
   if (
     !/BROWSER:\s*\$\{\{\s*matrix\.browser\s*\}\}/.test(e2e) ||

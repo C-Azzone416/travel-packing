@@ -16,7 +16,8 @@ export const PHONE_LAYOUT_VIEWPORT = { width: 700, height: 900 } as const;
  * this. The phone project already runs at its own size.
  */
 export async function phoneHomeLayout(page: Page): Promise<void> {
-  if (test.info().project.name === "desktop") await page.setViewportSize(PHONE_LAYOUT_VIEWPORT);
+  if (test.info().project.name.startsWith("desktop"))
+    await page.setViewportSize(PHONE_LAYOUT_VIEWPORT);
 }
 
 /**
@@ -25,6 +26,6 @@ export async function phoneHomeLayout(page: Page): Promise<void> {
  * again before it looks at the phone Home.
  */
 export async function laptopPlanLayout(page: Page): Promise<void> {
-  if (test.info().project.name === "desktop")
+  if (test.info().project.name.startsWith("desktop"))
     await page.setViewportSize({ width: 1440, height: 1000 });
 }
