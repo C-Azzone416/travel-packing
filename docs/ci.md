@@ -60,8 +60,8 @@ Parallel jobs in one workflow (`.github/workflows/ci.yml`):
 - **`ci` is the stable name** read by the review gate (`npm run ci:gate`), the production release check and the deploy. Adding or
   renaming the jobs above it never changes what is required. It decides from the mode: **full** needs every job `success` (a
   skipped or cancelled job is a failure); **reused** needs `mode`, `scan` and `checks` to succeed, and the heavy jobs skipped on purpose
-  (or successful); **quick** (a draft) is always red. `src/tooling/workflow-check.test.ts` runs the real step script for every
-  combination.
+  (or successful). During containment, all PRs skip `mode` and fail `ci`, including drafts.
+  `src/tooling/workflow-check.test.ts` runs the real step script for every combination.
 - Running phone and desktop on **one** 2-core runner was tried (#91) and broke the app's server; separate runners are what make
   the split work. The browser download is cached by Playwright version.
 - **Concurrency:** a new push to a pull request cancels its older run. A push to `develop` never cancels a run (it may be deploying).
