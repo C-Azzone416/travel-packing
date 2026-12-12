@@ -29,17 +29,17 @@ export const VERIFY_STEPS: readonly VerifyStep[] = [
     needs: "gitleaks",
   },
   {
-    id: "check:repo-hygiene",
-    label: "Repository hygiene",
-    command: npm("check:repo-hygiene"),
-    quick: true,
-  },
-  {
     id: "actionlint",
     label: "Workflow syntax (actionlint)",
     command: ["actionlint"],
     quick: true,
     needs: "actionlint",
+  },
+  {
+    id: "check:repo-hygiene",
+    label: "Repository hygiene",
+    command: npm("check:repo-hygiene"),
+    quick: true,
   },
   {
     id: "check:workflows",

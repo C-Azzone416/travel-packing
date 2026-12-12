@@ -70,10 +70,16 @@ reviewed credential-isolation design; otherwise it will fail closed because depe
 The Vercel CLI is installed from its own lockfile, `tools/vercel-cli` (the exact version, every transitive and its integrity hash; `npm ci --prefix tools/vercel-cli --ignore-scripts`, then on the PATH; never a global install or `npx`), and `VERCEL_CLI_VERSION` in the workflow must equal the locked version: see [tools/vercel-cli/README.md](../tools/vercel-cli/README.md) for how to upgrade it. `@neondatabase/auth` is pinned to an exact
 version in `package.json`. Bump either in a PR.
 
-The application install fetches the private Framebriar SDK with the expiring, read-only
-`FRAMEBRIAR_PACKAGES_TOKEN` repository secret. That step uses `npm ci --ignore-scripts`; a separate credential-free step runs
+The deploy install fetches the pinned private Framebriar SDK with the
+`FRAMEBRIAR_PACKAGES_TOKEN` Actions secret. Verify scope and expiry with the issuer. That step uses `npm ci --ignore-scripts`; a separate credential-free step runs
 only the pinned `esbuild` and `unrs-resolver` lifecycle scripts required by the toolchain. `vercel build` skips dependency installation and receives no package credential. The secret is
 stored only in GitHub Actions, never Vercel, and the production-capable `VERCEL_TOKEN` is not exposed to install or build.
+
+The [#455 containment plan](ci.md#owner-approval-and-activation) blocks PR validation. It leaves deployment
+unchanged. The deploy workflow still requests an npm cache, and old caches may persist. Before enabling trusted
+access, review cache contents and access limits by metadata, retire any unsafe caches with approval and prevent
+new shared private-package caches. Coordinate credential removal with deploy consumers. A missing secret must
+block the install, never prompt a fallback or a grant to PRs.
 
 ## Things to know
 
