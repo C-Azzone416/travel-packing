@@ -10,6 +10,31 @@ const expectedJobs = [
   "reviewed-desktop",
   "confirm",
 ];
+const checkout = "Open the trusted workflow revision";
+function completeSteps(name, steps) {
+  const expected =
+    name === "preflight"
+      ? [checkout, "Verify the approved inputs before requesting access"]
+      : name === "confirm"
+        ? ["Require every lane", checkout, "Recheck current PR and base on a fresh runner"]
+        : [
+            checkout,
+            "Set up Node without caches",
+            "Revalidate the exact commits and trusted inputs after approval",
+            "Install from the trusted checkout only",
+            "Confirm the target before opening it",
+            "Open the exact reviewed tree without package access",
+            "Run validation without credentials or exported builds",
+          ];
+  // GitHub adds runner setup, post-action and completion steps around the workflow steps.
+  if (
+    !Array.isArray(steps) ||
+    !steps.every((step) => step.status === "completed" && step.conclusion === "success")
+  )
+    return false;
+  const actual = steps.map((step) => step.name).filter((step) => expected.includes(step));
+  return actual.length === expected.length && expected.every((step, i) => actual[i] === step);
+}
 function requireEvidence(ok) {
   if (!ok) throw new Error("Missing, untrusted or stale reviewed validation");
 }
@@ -58,8 +83,7 @@ export function validateEvidence(binding, result) {
             job.head_sha === sha &&
             job.status === "completed" &&
             job.conclusion === "success" &&
-            job.steps?.length > 0 &&
-            job.steps.every((step) => step.conclusion === "success"),
+            completeSteps(name, job.steps),
         ),
       ),
   );

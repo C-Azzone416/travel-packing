@@ -192,6 +192,16 @@ for (const exit of [0, 1, "timeout"])
 
 const binding = { ...env, REVIEW_RUN: "57", environmentId: 91, reviewerId: 6 };
 function evidence() {
+  const template = read("tools/reviewed-ci/reviewed-package-ci.yml");
+  const stepsFor = (name) => {
+    const id = name.startsWith("reviewed-") ? "validate" : name;
+    const section = template.split("\n  " + id + ":\n")[1].split(/\n  [a-z]+:\n/)[0];
+    return [...section.matchAll(/^      - name: (.+)$/gm)].map((match) => ({
+      name: match[1],
+      status: "completed",
+      conclusion: "success",
+    }));
+  };
   const names = [
     "preflight",
     "reviewed-checks",
@@ -229,7 +239,7 @@ function evidence() {
         head_sha: baseSha,
         status: "completed",
         conclusion: "success",
-        steps: [{ conclusion: "success" }],
+        steps: stepsFor(name),
       })),
     },
     artifacts: { total_count: 0, artifacts: [] },
@@ -260,6 +270,12 @@ test("read-only evidence verifier requires trusted approval, every job and curre
   );
   for (const change of [
     (x) => (x.approvals = []),
+    (x) => x.jobs.jobs[0].steps.pop(),
+    (x) => x.jobs.jobs[1].steps.splice(1),
+    (x) => x.jobs.jobs[2].steps.reverse(),
+    (x) => x.jobs.jobs[3].steps.push(x.jobs.jobs[3].steps[0]),
+    (x) => (x.jobs.jobs[4].steps.at(-1).name = "fake validation"),
+    (x) => x.jobs.jobs[6].steps.shift(),
     (x) => (x.approvals[0].user.id = 42585558),
     (x) => (x.approvals[0].user.id = 7),
     (x) => (x.approvals[0].state = "rejected"),
