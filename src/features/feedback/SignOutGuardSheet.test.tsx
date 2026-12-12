@@ -289,6 +289,23 @@ describe.each<Entry>(["nav", "settings"])("sign-out warning from %s", (entry) =>
     expect(t.outbox.box.status()).toEqual({ ...OUTBOX_STATUS, items: 2, blocked: 0 });
   });
 
+  it("a partial failure moves focus back to Try again, even if it wandered while sending", async () => {
+    const t = await setup({ entry, unsent: 2 });
+    let finish: () => void = () => undefined;
+    t.outbox.box.start.mockImplementation(
+      () => new Promise<undefined>((done) => (finish = () => done(undefined))),
+    );
+    t.left(2);
+    await t.user.click(signOutButton());
+    await t.user.click(await screen.findByRole("button", { name: "Send now" }));
+    // Busy buttons are aria-disabled, not disabled, so focus can still leave the Send button while it is sending.
+    act(() => screen.getByRole("button", { name: "Stay signed in" }).focus());
+    expect(document.activeElement?.textContent).toBe("Stay signed in");
+    await act(async () => finish());
+    await screen.findByRole("button", { name: "Try again" });
+    await focusIs(() => screen.getByRole("button", { name: "Try again" }));
+  });
+
   it("a flush that attempts nothing (still inside the retry delay) shows the calm line, not the alert", async () => {
     const t = await setup({ entry, unsent: 2, blocked: 1 });
     t.left(2, 1); // the SDK skipped them: start() resolves at once, nothing reached the transport, the count is unchanged
