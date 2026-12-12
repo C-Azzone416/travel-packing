@@ -55,6 +55,8 @@ export const VERIFY_STEPS: readonly VerifyStep[] = [
   },
   { id: "lint", label: "Lint", command: npm("lint"), quick: true },
   { id: "typecheck", label: "Typecheck", command: npm("typecheck"), quick: true },
+  // The e2e date helpers in real non-UTC zones with DST; the zone must be set before vitest starts (#615).
+  { id: "test:tz", label: "Date helpers in non-UTC zones", command: npm("test:tz"), quick: true },
   {
     id: "test:coverage",
     label: "Unit tests with the 90% coverage gate",

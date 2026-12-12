@@ -15,6 +15,7 @@
     "typecheck": "tsc --noEmit",
     "test": "vitest run --coverage",
     "test:coverage": "vitest run --coverage",
+    "test:tz": "TZ=America/Los_Angeles E2E_DATES_REQUIRE_TZ=America/Los_Angeles vitest run src/lib/e2e-dates.test.ts && TZ=Pacific/Auckland E2E_DATES_REQUIRE_TZ=Pacific/Auckland vitest run src/lib/e2e-dates.test.ts",
     "test:e2e": "playwright test",
     "ci:gate": "tsx scripts/require-ci.ts",
     "verify": "tsx scripts/verify.ts",
