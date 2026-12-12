@@ -159,19 +159,16 @@ jobs:
       - name: Run install scripts without package credential
         run: npm rebuild esbuild unrs-resolver && node scripts/install-hooks.mjs
 
+      # The e2e date helpers in real non-UTC zones with DST, one west and one east of UTC (#615); the zones live in the script.
+      - name: Date helpers in non-UTC zones
+        run: npm run test:tz
+
       # vitest exits non-zero when any coverage threshold (90%) is missed.
       # An explicit `shell: bash` enables pipefail (the default shell does
       # not), so piping through tee cannot mask that failure.
       - name: Test with coverage
         shell: bash
         run: npm run test:coverage 2>&1 | tee coverage-summary.txt
-
-      # The e2e date helpers in real non-UTC zones with DST, one west and one east of UTC (#615). The zone must be set before vitest starts.
-      - name: Date helpers in America/Los_Angeles and Pacific/Auckland
-        run: |
-          for zone in America/Los_Angeles Pacific/Auckland; do
-            TZ="$zone" E2E_DATES_REQUIRE_TZ="$zone" npx vitest run src/lib/e2e-dates.test.ts
-          done
 
       - name: Coverage summary
         if: always()
