@@ -632,6 +632,7 @@ export const MIN_CI_TIMEOUT_MINUTES = 35;
 /** The jobs `ci.yml` may have. A new job must be added here, to the `ci` job's needs and to its summary script together. */
 export const CI_JOBS = [
   "mode",
+  "scan",
   "checks",
   "unit",
   "build",
@@ -643,7 +644,7 @@ export const CI_JOBS = [
 /** The jobs that wait for the mode and run only in full mode. */
 const HEAVY_JOBS = ["unit", "build", "e2e-build", "e2e"] as const;
 /** The jobs the `ci` summary waits for (everything but itself and the deploy). */
-const SUMMARY_NEEDS = ["mode", "checks", ...HEAVY_JOBS] as const;
+const SUMMARY_NEEDS = ["mode", "scan", "checks", ...HEAVY_JOBS] as const;
 
 /** The job names a `needs:` line or list names, from the job's own text. */
 function jobNeeds(job: string): string[] {
@@ -679,7 +680,7 @@ export function ciJob(workflow: string, name: string): string | null {
  * What must be true of `.github/workflows/ci.yml` (#91, #98). Returns the broken rules (empty when fine).
  * The shape: parallel jobs (checks, unit, the production builds, one e2e build shared by phone and desktop e2e on separate
  * runners), one required summary job named `ci` that needs them all, a mode job every heavy job waits for, gitleaks in the
- * checks, and a native-`needs` deploy on develop pushes only.
+ * public scan, and a native-`needs` deploy on develop pushes only.
  */
 export function checkCiWorkflow(workflow: string): string[] {
   const problems: string[] = [];
@@ -698,23 +699,51 @@ export function checkCiWorkflow(workflow: string): string[] {
   if (!/^\s*pull_request:/m.test(workflow) || !/^\s*push:/m.test(workflow))
     problems.push("ci must run on pull requests and on pushes");
   if (!/ready_for_review/.test(workflow))
-    problems.push("marking a draft ready must run the full validation (ready_for_review)");
+    problems.push("marking a draft ready must run CI (ready_for_review)");
   if (/^\s*workflow_dispatch:/m.test(workflow.slice(0, jobsStart)))
     problems.push("ci.yml must not be dispatchable by hand");
+  if (/^\s*(pull_request_target|workflow_run):/m.test(workflow.slice(0, jobsStart)))
+    problems.push("ci must not use privileged pull_request_target or workflow_run triggers");
+  if (/^\s*permissions:\s*(read-all|write-all)/m.test(workflow))
+    problems.push("ci must not grant blanket repository token permissions");
 
   const permissionBlock =
     /^permissions:\n((?: {2}.*\n)*)/m.exec(workflow.slice(0, jobsStart))?.[1] ?? "";
   if (/^ {2}packages:\s*/m.test(permissionBlock))
     problems.push("ci must not grant the repository token package access");
-  const trustedPackageToken =
-    /NODE_AUTH_TOKEN:\s*\$\{\{\s*\(github\.event_name != 'pull_request' \|\| github\.event\.pull_request\.head\.repo\.full_name == github\.repository\) && secrets\.FRAMEBRIAR_PACKAGES_TOKEN \|\| ''\s*\}\}/;
-  for (const name of ["mode", "checks", "unit", "build", "e2e-build", "e2e"] as const) {
-    const installs = stepsOf(body(name) ?? "", "run: npm ci --ignore-scripts\n");
-    if (installs.length !== 1 || !trustedPackageToken.test(installs[0]))
+  // #455. The entire credential-bearing job must be absent on every PR. This
+  // catches policy drift in reviewed YAML, not secret placement or old reruns.
+  const pushOnly =
+    "github.event_name == 'push' && (github.ref == 'refs/heads/develop' || github.ref == 'refs/heads/main')";
+  const rootInstall = [
+    "- name: Install",
+    "env:",
+    "NODE_AUTH_TOKEN: ${{ secrets.FRAMEBRIAR_PACKAGES_TOKEN }}",
+    "run: npm ci --ignore-scripts",
+  ];
+  for (const name of ["mode", "checks", ...HEAVY_JOBS]) {
+    const job = body(name) ?? "";
+    const heavy = name !== "mode" && name !== "checks";
+    const condition = heavy ? pushOnly + " && needs.mode.outputs.mode == 'full'" : pushOnly;
+    if (/^ {4}if: (.*)$/m.exec(job)?.[1] !== condition)
       problems.push(
-        `${name}'s fetch-only root install must receive the package token only for pushes and same-repository pull requests`,
+        `${name} job must run only ${heavy ? "in full mode " : ""}on develop/main pushes`,
       );
-    const scripts = stepsOf(body(name) ?? "", "Run install scripts without package credential");
+    if (
+      stepsOf(job, "run: npm ci --ignore-scripts\n").length !== 1 ||
+      JSON.stringify(stepLines(job, "Install")) !== JSON.stringify(rootInstall)
+    )
+      problems.push(
+        `${name}'s fetch-only root install must receive the package token only on the reviewed npm ci step`,
+      );
+    const setup = stepsOf(job, "uses: actions/setup-node@");
+    if (
+      setup.length !== 1 ||
+      !/^ {10}package-manager-cache: false$/m.test(setup[0]) ||
+      /^ +cache:/m.test(setup[0])
+    )
+      problems.push(`${name} must disable the npm cache for private packages`);
+    const scripts = stepsOf(job, "Run install scripts without package credential");
     if (
       scripts.length !== 1 ||
       !/run:\s*npm rebuild esbuild unrs-resolver && node scripts\/install-hooks\.mjs/.test(
@@ -729,7 +758,7 @@ export function checkCiWorkflow(workflow: string): string[] {
   }
   if ((workflow.match(/secrets\.FRAMEBRIAR_PACKAGES_TOKEN/g) ?? []).length !== 6)
     problems.push("the Framebriar package secret may appear only on the six trusted root installs");
-  for (const name of ["mode", "checks", "deploy"] as const)
+  for (const name of jobs)
     if (/^ {6}packages:\s*/m.test(body(name) ?? ""))
       problems.push(`${name}'s explicit permissions must not grant package access`);
 
@@ -763,19 +792,29 @@ export function checkCiWorkflow(workflow: string): string[] {
   if (!/^\s+mode:\s*\$\{\{\s*steps\.mode\.outputs\.mode\s*\}\}\s*$/m.test(mode))
     problems.push("the mode job must output the mode");
 
-  // The static checks start at once and run in every mode; gitleaks is first, with the full history.
-  const checks = body("checks") ?? "";
-  if (jobNeeds(checks).length > 0 || /^ {4}if:/m.test(checks))
-    problems.push("the checks job must run in every mode and need nothing");
-  if (!/gitleaks\/gitleaks-action@[0-9a-f]{40}/.test(checks))
-    problems.push("secret scanning (gitleaks) must run inside the checks job");
-  if (!/fetch-depth:\s*0/.test(checks))
+  // No package access or private dependency cache in jobs that can run on PRs.
+  const scan = body("scan") ?? "";
+  if (jobNeeds(scan).length > 0 || /^ {4}if:/m.test(scan))
+    problems.push("the scan job must run in every mode and need nothing");
+  for (const name of ["scan", "ci"]) {
+    if (
+      /FRAMEBRIAR_PACKAGES_TOKEN|NODE_AUTH_TOKEN|actions\/(?:cache|setup-node)|npm ci|environment:/i.test(
+        body(name) ?? "",
+      )
+    )
+      problems.push(`${name} must run without private installs, cache or environment access`);
+  }
+  if (!/gitleaks\/gitleaks-action@[0-9a-f]{40}/.test(scan))
+    problems.push("secret scanning (gitleaks) must run inside the scan job");
+  if (!/fetch-depth:\s*0/.test(scan))
     problems.push("gitleaks needs the full history (fetch-depth: 0)");
-  if (checks.indexOf("gitleaks/gitleaks-action") > checks.indexOf("npm ci"))
-    problems.push("gitleaks must run before the install, so a leak fails the run first");
+  if (!scan.includes('"$RUNNER_TEMP/actionlint"'))
+    problems.push("the actionlint check is missing from the scan job");
+  const checks = body("checks") ?? "";
+  if (jobNeeds(checks).join() !== "scan")
+    problems.push("the checks job must wait for the scan job only");
   for (const [needle, label] of [
     ["npm run check:repo-hygiene", "repository hygiene"],
-    ['"$RUNNER_TEMP/actionlint"', "actionlint"],
     ["npm run check:workflows", "workflow contract"],
     ["npm run check:audit", "dependency audit gate"],
     ["npm ci --prefix tools/vercel-cli --ignore-scripts", "locked Vercel CLI install"],
@@ -791,8 +830,6 @@ export function checkCiWorkflow(workflow: string): string[] {
   for (const name of HEAVY_JOBS) {
     const job = body(name) ?? "";
     if (!jobNeeds(job).includes("mode")) problems.push(`the ${name} job must need the mode job`);
-    if (!/^ {4}if:\s*needs\.mode\.outputs\.mode == 'full'\s*$/m.test(job))
-      problems.push(`the ${name} job must run only in full mode`);
   }
   const requireStep = (name: string, needle: string, message: string) => {
     if (!(body(name) ?? "").includes(needle)) problems.push(message);
@@ -950,6 +987,8 @@ export function checkCiWorkflow(workflow: string): string[] {
   if (/^ {4}if:/m.test(ci) && !/^ {4}if:\s*always\(\)\s*$/m.test(ci))
     problems.push("the ci job must not be skippable");
   const script = stepScript(ci, "Every job must have succeeded");
+  if (!script.includes('[ "$GITHUB_EVENT_NAME" = push ] || fail'))
+    problems.push("the ci summary must reject PRs until protected validation is available");
   for (const piece of ["quick)", "full)", "reused)", "fail"])
     if (!script.includes(piece))
       problems.push(`the ci summary must handle ${piece.replace(")", "")}`);

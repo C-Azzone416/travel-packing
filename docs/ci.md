@@ -1,8 +1,45 @@
 # CI (#3, #91, #98)
 
-The repository is public, so standard GitHub-hosted runner minutes are free. CI is built for **wall-clock time** without
-weakening a gate. (While the repo was private it was built to spend as few billed minutes as possible; that history is why
-the mode logic below exists, and it still saves time.)
+## Package access during #455 containment
+
+**Do not merge while `ci` is red.** This is a procedural gate. GitHub may still allow a merge unless branch
+protections or rulesets enforce it. Verify those settings separately.
+
+Draft, ready, same-repository, fork and Dependabot PRs run the same public scans on open,
+synchronize, reopen and ready-for-review events. Only `scan` and the required `ci` run. Neither installs dependencies,
+restores caches, deploys or requests package access. `scan` uses the read-only GitHub token. `ci` fails explicitly
+even when both scans pass. Marking ready, retrying or providing a local result cannot satisfy the gate. There is no
+reviewed PR validation path enabled in this revision.
+
+The six root install job definitions run only on pushes to `develop` or `main`. They use
+`FRAMEBRIAR_PACKAGES_TOKEN` only for `npm ci --ignore-scripts` with setup-node caching disabled. The selected
+lifecycle scripts run later without package credentials. These jobs rely on the pushed files being trusted.
+The checker's rules detect drift in this workflow. **They cannot restrict a repository secret, prevent an edited
+workflow from referencing it or fix previous workflow revisions.**
+
+### Owner approval and activation
+
+1. Review the exact change independently in QA, then security. Review the trusted-branch bootstrap separately.
+   A successful `develop` push can deploy Preview. Keep the release lane and Production separate.
+2. Inventory secret names, placement, consumers, restrictions, issuer, scope, expiry, sharing and package grants
+   without retrieving values. Include Actions, Dependabot, deployment and any wider organization grants.
+   Verify actual branch and environment protections and required reviewers before trusting them.
+3. With owner approval, stop affected queued or running jobs, remove broad PR access and have the issuer revoke
+   or rotate the old credential. Verify old reruns cannot recover access. Inspect prior cache and artifact access
+   and agree on cleanup, including the [deploy cache](deploy.md). Record the evidence window and gaps.
+   Do not assume a package grant to this public repository excludes forks. Do not add a Dependabot secret.
+4. Keep installs blocked until a separately reviewed, branch-restricted replacement is authorized for trusted
+   consumers. Removing a repository secret can also block push checks and deploy installs. Roll back by keeping
+   access disabled. Never restore repository-wide access to make a check green.
+5. Before enabling PR validation, require a trusted, manually approved workflow bound to the exact head, base,
+   workflow revision and manifest hashes. Verify again after approval and before accepting evidence. Validate file
+   types, permitted registries and SDK pin/integrity before fetching from trusted inputs with isolated npm config,
+   home and cache. Disable scripts, clean up even on failure and remove credentials before checking out or running
+   target code. No deploy capability, application secrets, public dependency exports or shared caches.
+6. Prove that the required gate verifies trusted run identity, every required job and artifact provenance for
+   that exact revision. Reject missing, changed, stale, failed or partial evidence. Preserve full test and build
+   coverage and keep unrelated checks required. See [#455](https://github.com/C-Azzone416/travel-packing/issues/455)
+   for activation and negative tests.
 
 ## Shape
 
@@ -10,8 +47,9 @@ Parallel jobs in one workflow (`.github/workflows/ci.yml`):
 
 | Job         | Runs in                 | What                                                                                                                                                                                                                                       |
 | ----------- | ----------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `mode`      | every run               | Decides `quick`, `full` or `reused` (below). Every heavy job waits for it, so they can never disagree.                                                                                                                                     |
-| `checks`    | every run, at once      | gitleaks (full history, first), repo hygiene, actionlint, workflow contract, dependency audit, lint, typecheck.                                                                                                                            |
+| `scan`      | every run               | gitleaks with full history, then pinned actionlint.                                                                                                                                                                                        |
+| `mode`      | push                    | Decides `full` or `reused` (below). Every heavy job waits for it.                                                                                                                                                                          |
+| `checks`    | push, after scan        | Repo hygiene, workflow contract, dependency audit, locked CLI install, lint, typecheck.                                                                                                                                                    |
 | `unit`      | full                    | Unit tests with the 90% coverage gate.                                                                                                                                                                                                     |
 | `build`     | full                    | The production builds (Turbopack and webpack), each with the e2e-code check and the client-bundle secret scan.                                                                                                                             |
 | `e2e-build` | full                    | The app built WITH the e2e-only code (`npm run build:e2e`), uploaded once as a one-day artifact. Never deployed.                                                                                                                           |
@@ -21,75 +59,52 @@ Parallel jobs in one workflow (`.github/workflows/ci.yml`):
 
 - **`ci` is the stable name** read by the review gate (`npm run ci:gate`), the production release check and the deploy. Adding or
   renaming the jobs above it never changes what is required. It decides from the mode: **full** needs every job `success` (a
-  skipped or cancelled job is a failure); **reused** needs `mode` and `checks` to succeed, and the heavy jobs skipped on purpose
-  (or successful); **quick** (a draft) is always red. `src/tooling/workflow-check.test.ts` runs the real step script for every
-  combination.
+  skipped or cancelled job is a failure); **reused** needs `mode`, `scan` and `checks` to succeed, and the heavy jobs skipped on purpose
+  (or successful). During containment, all PRs skip `mode` and fail `ci`, including drafts.
+  `src/tooling/workflow-check.test.ts` runs the real step script for every combination.
 - Running phone and desktop on **one** 2-core runner was tried (#91) and broke the app's server; separate runners are what make
   the split work. The browser download is cached by Playwright version.
 - **Concurrency:** a new push to a pull request cancels its older run. A push to `develop` never cancels a run (it may be deploying).
 - vitest uses threads (about 19% less CPU, same tests and coverage).
-- Root dependency installs use the expiring, read-only `FRAMEBRIAR_PACKAGES_TOKEN` repository secret to fetch the private
-  Framebriar SDK. The credential-bearing step runs `npm ci --ignore-scripts`; only the pinned `esbuild` and `unrs-resolver`
-  lifecycle scripts run afterward in a separate step with no package credential. The secret is passed only for pushes and same-repository pull requests; fork
-  pull requests receive an empty token and fail closed at install. The workflow's `GITHUB_TOKEN` has no package permission.
-  The deploy still runs only for a push to `develop`.
 - `npm run check:workflows` enforces all of this with a mutant test per rule: the job set, every heavy job gated on the mode, gitleaks
   first, the e2e matrix being exactly phone and desktop on separate runners, the artifact being named, hidden-file-inclusive and
   one-day, the production build never carrying the e2e flag, and the deploy workflow never touching an artifact.
 
 ## Modes
 
-The `mode` job decides what this run does (`scripts/ci-mode.ts`, logic and tests in `src/tooling/ci-mode.ts`):
+On pushes to `develop` or `main` the `mode` job uses `scripts/ci-mode.ts`. It defaults to `full`.
+Reuse requires an identical tree and successful latest CI on the exact PR head. Blocked PRs cannot supply it.
 
-| Event                       | Mode                | What runs                                                                                                                                                                                                                                            |
-| --------------------------- | ------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Draft pull request          | `quick`             | gitleaks, repo hygiene, actionlint, workflow contract, audit, lint, typecheck. The job then **ends red on purpose**: "full validation not run".                                                                                                      |
-| Ready pull request          | `full`              | everything                                                                                                                                                                                                                                           |
-| Push to `develop` or `main` | `full`, or `reused` | `reused` only when the pushed files are byte-identical (same git tree) to the head of a pull request whose latest `ci` run on that exact head is a completed success. Anything uncertain (no pull request, different files, lookup error) is `full`. |
-| Anything else               | `full`              | everything                                                                                                                                                                                                                                           |
-
-**The reuse rule needs the pull request to be up to date with develop when it is merged.** A pull request's `ci` run
-validates the merge of its head with develop as it was at that moment, and a squash merge produces the same files as the
-head only when develop has not moved since the head last contained it. If develop moved, the trees differ, the mode is
+**The reuse rule needs the pull request to be up to date with develop when it is merged.** The original full PR workflow
+validated a merge of the head with develop. A squash merge produces the same files as the head only when develop has
+not moved since the head last contained it. If develop moved, the trees differ, the mode is
 `full`, and nothing is reused (that is what happened on `6125273`). `src/tooling/ci-mode-squash.test.ts` proves both cases with
 real git, including that the pull request's head is fetched by id into a clone that never had it.
 
 Full = the quick checks plus unit tests with the 90% coverage gate, both production builds (Turbopack and webpack) each with
 the e2e-code and client-bundle secret scans, and phone + desktop e2e (with the a11y checks), all as parallel jobs.
 
-A green `ci` therefore always means the full validation passed for that exact commit, or identical files did.
-Marking a draft ready (`ready_for_review`) starts the full run.
-
 ## Verify locally first (#95)
 
 CI confirms; it is not where bugs are found.
 
 - `npm run verify` runs what full-mode `ci` runs, cheapest first, stopping at the first failure: gitleaks (only if installed
-  here; otherwise it says plainly that it was skipped), repo hygiene, actionlint (same rule), workflow contract, audit, lint,
+  here), actionlint (also optional locally), repo hygiene, workflow contract, audit, lint,
   typecheck, unit tests with the 90% coverage gate, both production builds with their bundle scans, the e2e build, and phone + desktop e2e
   run one after the other from that build (`CI=1`, default port 3102; an `E2E_PORT` / `E2E_DB_PORT` already set in your environment wins, so two verifies on one machine can run side by side: `E2E_PORT=3199 E2E_DB_PORT=5699 npm run verify`). It ends with a short summary naming the head commit; paste it into the pull request.
 - `npm run verify:quick` is everything before the builds (it still includes the unit tests and coverage gate).
-- A **pre-push hook** runs `verify:quick`. `npm install` turns it on (`prepare` points git at `.githooks`); nothing to
-  install by hand and no dependency. Emergency bypass: `git push --no-verify`, then run `npm run verify` yourself before
-  marking the PR ready.
+- A **pre-push hook** runs `verify:quick`. `npm install` turns it on (`prepare` points git at `.githooks`).
 - `check:workflows` (so CI too) fails when `ci.yml` and `verify` run different checks or in a different order (`build:e2e`, then `test:e2e`), so they cannot
   drift. Adding a check means adding it to both (`src/tooling/verify.ts`).
 - The local run is in addition to CI, never instead of it.
 
 ## Working with it
 
-1. **Run `npm run verify` before you mark a PR ready**, and paste its summary in the pull request template's line. CI confirms;
-   it is not where bugs should be found, and a red full run costs everyone the wait.
-2. **Open pull requests as drafts.** Each push runs the quick checks only (a couple of minutes), not the full run.
-3. **Batch pushes.** Commit locally, let the pre-push hook run, and push when it is coherent.
-4. **Mark ready once, and not in the same minute as a push.** That run is the full validation. (Events can arrive out of
-   order; the mode job reads the live draft flag, but a push and a ready click together still start two runs.)
-5. **Rerun failed jobs only when the failure is not yours** (an infrastructure error). Never rerun to "see if it is flaky":
-   fix or quarantine the flake.
-6. Before merging, `npm run ci:gate -- <pr number>` confirms the latest `ci` run on the pull request's head is green.
-   Branch protection is not available on this plan, so that, plus review, is the gate.
+Keep PRs in draft during containment. Do not rerun historical workflows or override the blocked gate.
+Require fresh review and the latest green `ci` on the exact head before merge. Confirm with
+`npm run ci:gate -- <pr number>` only once protected validation is operational.
 
-## Wall time
+## Historical wall time
 
 Before: a full `ci` run took about 19 minutes (one serial job, develop `6125273`).
 
@@ -114,6 +129,6 @@ The critical path is `mode` (46 s) then `e2e-build` (66 s) then the slower e2e j
 outside the set above; a heavy job is not gated on the mode or a cheap check is; gitleaks or the audit is weakened; the `ci`
 summary does not need every job, can be skipped, or would pass a draft; the e2e matrix is not exactly phone and desktop on
 separate runners, or one of them is sharded or serialised; the production build carries the e2e flag or uploads anything;
-the e2e artifact is wrong; any job reads a secret but `GITHUB_TOKEN`, or uses `continue-on-error`; the deploy does not need
+the e2e artifact is wrong; a PR job references package auth, or a gate uses `continue-on-error`; the deploy does not need
 `ci` (and only `ci`), can run for a pull request, or polls; or the deploy workflow touches an artifact or grows a `push`
 trigger. Each rule has a mutant test in `src/tooling/workflow-check.test.ts`.

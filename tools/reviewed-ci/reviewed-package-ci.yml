@@ -1,0 +1,159 @@
+name: Reviewed package validation
+run-name: Review ${{ inputs.pr }} ${{ inputs.head }} ${{ inputs.base }} ${{ inputs.manifests }}
+on:
+  workflow_dispatch:
+    inputs:
+      pr:
+        description: Reviewed same-repository PR number
+        required: true
+        type: string
+      head:
+        description: Reviewed head SHA
+        required: true
+        type: string
+      base:
+        description: Current develop SHA
+        required: true
+        type: string
+      workflow:
+        description: Independently reviewed workflow SHA on develop
+        required: true
+        type: string
+      manifests:
+        description: Reviewed SHA-256 of manifest bindings
+        required: true
+        type: string
+
+permissions:
+  contents: read
+  pull-requests: read
+
+env:
+  REVIEW_PR: ${{ inputs.pr }}
+  REVIEW_HEAD: ${{ inputs.head }}
+  REVIEW_BASE: ${{ inputs.base }}
+  REVIEW_WORKFLOW: ${{ inputs.workflow }}
+  REVIEW_MANIFESTS: ${{ inputs.manifests }}
+  NEXT_TELEMETRY_DISABLED: "1"
+  VERCEL_TELEMETRY_DISABLED: "1"
+
+jobs:
+  preflight:
+    if: github.event_name == 'workflow_dispatch' && github.repository_id == '1423512460' && github.ref == 'refs/heads/develop' && github.ref_protected && github.run_attempt == '1' && github.actor_id == '42585558' && github.workflow_sha == github.sha && github.sha == inputs.workflow && inputs.base == github.sha
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Open the trusted workflow revision
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.workflow_sha }}
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Verify the approved inputs before requesting access
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node tools/reviewed-ci/policy.mjs prepare
+
+  validate:
+    name: reviewed-${{ matrix.lane }}
+    needs: preflight
+    if: needs.preflight.result == 'success' && github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/develop' && github.run_attempt == '1'
+    environment:
+      name: reviewed-package-ci
+      deployment: false
+    runs-on: ubuntu-24.04
+    timeout-minutes: 65
+    strategy:
+      fail-fast: true
+      matrix:
+        lane: [checks, unit, build, phone, desktop]
+    steps:
+      - name: Open the trusted workflow revision
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.workflow_sha }}
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Set up Node without caches
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "22"
+          package-manager-cache: false
+      - name: Revalidate the exact commits and trusted inputs after approval
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node tools/reviewed-ci/policy.mjs prepare
+      - name: Install from the trusted checkout only
+        env:
+          REVIEWED_PACKAGE_READ: ${{ secrets.REVIEWED_PACKAGE_READ }}
+        run: node tools/reviewed-ci/install.mjs
+      - name: Confirm the target before opening it
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node tools/reviewed-ci/policy.mjs confirm
+      - name: Open the exact reviewed tree without package access
+        shell: bash
+        run: |
+          test -z "${NODE_AUTH_TOKEN:-}${REVIEWED_PACKAGE_READ:-}${GH_TOKEN:-}"
+          git checkout --detach "$REVIEW_HEAD"
+          test "$(git rev-parse HEAD)" = "$REVIEW_HEAD"
+          npm rebuild esbuild unrs-resolver
+          node scripts/install-hooks.mjs
+      - name: Run validation without credentials or exported builds
+        env:
+          LANE: ${{ matrix.lane }}
+        shell: bash
+        run: |
+          case "$LANE" in
+            checks)
+              npm run check:repo-hygiene
+              npm run check:workflows
+              npm run check:audit
+              npm ci --prefix tools/vercel-cli --ignore-scripts
+              tools/vercel-cli/node_modules/.bin/vercel --version
+              npm run lint
+              npm run typecheck ;;
+            unit)
+              npm run test:tz
+              npm run test:coverage ;;
+            build)
+              for script in build:production build:webpack; do
+                npm run "$script"
+                npm run check:no-e2e-in-build
+                npm run check:no-capture-in-build
+                npm run check:no-feedback-in-build
+                npm run check:client-bundle
+              done
+              npm ci --prefix tools/vercel-cli --ignore-scripts
+              npm run build:preview-output
+              npm run check:preview-feedback-in-build -- .vercel/output .next
+              npm run check:no-e2e-in-build ;;
+            phone|desktop)
+              npm run build:e2e
+              browser=chromium
+              if [ "$LANE" = phone ]; then browser=webkit; fi
+              npx --no-install playwright install --with-deps "$browser"
+              E2E_PREBUILT=1 npm run test:e2e -- --project="$LANE" ;;
+            *) exit 1 ;;
+          esac
+
+  confirm:
+    needs: [preflight, validate]
+    if: always() && github.run_attempt == '1'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Require every lane
+        env:
+          PREFLIGHT: ${{ needs.preflight.result }}
+          VALIDATE: ${{ needs.validate.result }}
+        run: test "$PREFLIGHT" = success && test "$VALIDATE" = success
+      - name: Open the trusted workflow revision
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.workflow_sha }}
+          persist-credentials: false
+      - name: Recheck current PR and base on a fresh runner
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node tools/reviewed-ci/policy.mjs confirm

@@ -822,13 +822,53 @@ describe("checkCiWorkflow", () => {
       /must not grant the repository token package access/,
     ],
     [
-      "an install token exposed to fork pull requests",
+      "a same-repo PR exception in an install job",
       inJob(
-        "unit",
-        "NODE_AUTH_TOKEN: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && secrets.FRAMEBRIAR_PACKAGES_TOKEN || '' }}",
-        "NODE_AUTH_TOKEN: ${{ secrets.FRAMEBRIAR_PACKAGES_TOKEN }}",
+        "mode",
+        /^    if: .+$/m,
+        "    if: github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository",
       ),
+      /mode job must run only on develop\/main pushes/,
+    ],
+    [
+      "missing install credential binding",
+      inJob("unit", /NODE_AUTH_TOKEN: .+/, "NODE_AUTH_TOKEN: ''"),
       /unit's fetch-only root install must receive the package token only/,
+    ],
+    [
+      "a privileged PR trigger",
+      mutateCi("on:\n", "on:\n  pull_request_target:\n"),
+      /must not use privileged/,
+    ],
+    [
+      "a privileged workflow handoff",
+      mutateCi("on:\n", "on:\n  workflow_run:\n"),
+      /must not use privileged/,
+    ],
+    [
+      "the scan gets blanket token permissions",
+      inJob("scan", "    permissions:", "    permissions: read-all"),
+      /blanket repository token permissions/,
+    ],
+    [
+      "a package reference in public scans",
+      inJob("scan", "GITHUB_TOKEN: ", "NODE_AUTH_TOKEN: "),
+      /scan must run without private installs/,
+    ],
+    [
+      "a public cache restored in the summary",
+      inJob("ci", "    steps:", "    steps:\n      - uses: actions/cache@v4"),
+      /ci must run without private installs/,
+    ],
+    [
+      "the summary no longer fails closed on PRs",
+      inJob("ci", /^.*GITHUB_EVENT_NAME.*$/m, ""),
+      /must reject PRs/,
+    ],
+    [
+      "private packages saved in an npm cache",
+      inJob("build", "package-manager-cache: false", "cache: npm"),
+      /must disable the npm cache/,
     ],
     [
       "dependency scripts receive the package token",
@@ -899,22 +939,22 @@ describe("checkCiWorkflow", () => {
     ],
     [
       "checks waiting for the mode",
-      inJob("checks", "  checks:\n", "  checks:\n    needs: mode\n"),
-      /checks job must run in every mode/,
+      inJob("checks", "    needs: scan", "    needs: mode"),
+      /checks job must wait for the scan job only/,
     ],
     [
-      "checks skipped outside full mode",
-      inJob("checks", "  checks:\n", "  checks:\n    if: needs.mode.outputs.mode == 'full'\n"),
-      /checks job must run in every mode/,
+      "public scans skipped outside full mode",
+      inJob("scan", "  scan:\n", "  scan:\n    if: needs.mode.outputs.mode == 'full'\n"),
+      /scan job must run in every mode/,
     ],
     [
       "gitleaks removed",
-      inJob("checks", /      - uses: gitleaks[^\n]*\n {8}env:\n {10}GITHUB_TOKEN[^\n]*\n\n/, ""),
-      /gitleaks\) must run inside the checks job/,
+      inJob("scan", /      - uses: gitleaks[^\n]*\n {8}env:\n {10}GITHUB_TOKEN[^\n]*\n\n/, ""),
+      /gitleaks\) must run inside the scan job/,
     ],
     [
       "a shallow checkout for gitleaks",
-      inJob("checks", /\n {8}with:\n {10}fetch-depth: 0[^\n]*/, ""),
+      inJob("scan", /\n {8}with:\n {10}fetch-depth: 0[^\n]*/, ""),
       /full history/,
     ],
     ["the audit gate removed", inJob("checks", "npm run check:audit", "true"), /dependency audit/],
@@ -935,7 +975,7 @@ describe("checkCiWorkflow", () => {
     ],
     [
       "actionlint dropped",
-      inJob("checks", '"$RUNNER_TEMP/actionlint" -color', "true"),
+      inJob("scan", '"$RUNNER_TEMP/actionlint" -color', "true"),
       /actionlint check is missing/,
     ],
     [
@@ -945,17 +985,17 @@ describe("checkCiWorkflow", () => {
     ],
     [
       "unit running in every mode",
-      inJob("unit", "    if: needs.mode.outputs.mode == 'full'\n", ""),
+      inJob("unit", " && needs.mode.outputs.mode == 'full'", ""),
       /unit job must run only in full mode/,
     ],
     [
       "e2e running in every mode",
-      inJob("e2e", "    if: needs.mode.outputs.mode == 'full'\n", ""),
+      inJob("e2e", " && needs.mode.outputs.mode == 'full'", ""),
       /e2e job must run only in full mode/,
     ],
     [
       "e2e-build running in every mode",
-      inJob("e2e-build", "    if: needs.mode.outputs.mode == 'full'\n", ""),
+      inJob("e2e-build", " && needs.mode.outputs.mode == 'full'", ""),
       /e2e-build job must run only in full mode/,
     ],
     [
@@ -1207,8 +1247,8 @@ describe("checkCiWorkflow", () => {
     [
       "the summary missing a job",
       mutateCi(
-        "needs: [mode, checks, unit, build, e2e-build, e2e]",
-        "needs: [mode, checks, unit, build, e2e-build]",
+        "needs: [mode, scan, checks, unit, build, e2e-build, e2e]",
+        "needs: [mode, scan, checks, unit, build, e2e-build]",
       ),
       /ci job must need e2e$/m,
     ],
@@ -1221,8 +1261,8 @@ describe("checkCiWorkflow", () => {
     [
       "the summary needing the deploy",
       mutateCi(
-        "needs: [mode, checks, unit, build, e2e-build, e2e]",
-        "needs: [mode, checks, unit, build, e2e-build, e2e, deploy]",
+        "needs: [mode, scan, checks, unit, build, e2e-build, e2e]",
+        "needs: [mode, scan, checks, unit, build, e2e-build, e2e, deploy]",
       ),
       /only the jobs it summarises/,
     ],
@@ -1305,6 +1345,14 @@ describe("checkCiWorkflow", () => {
     expect(checkCiWorkflow(workflow).join("\n")).toMatch(message);
   });
 
+  it.each(["mode", "checks", "unit", "build", "e2e-build", "e2e"])(
+    "rejects a missing push boundary on the %s install job",
+    (job) => {
+      const open = inJob(job, /^    if: .+\n/m, "");
+      expect(checkCiWorkflow(open).join("\n")).toContain("on develop/main pushes");
+    },
+  );
+
   it("is not fooled by comments that mention what a rule bans", () => {
     expect(
       checkCiWorkflow(
@@ -1344,15 +1392,20 @@ describe("checkCiWorkflow", () => {
 describe("the ci summary script, run for real", () => {
   const script = stepScript(ciJob(ci, "ci") ?? "", "Every job must have succeeded");
   type Result = "success" | "failure" | "cancelled" | "skipped";
-  const jobs = ["mode", "checks", "unit", "build", "e2e-build", "e2e"] as const;
+  const jobs = ["mode", "scan", "checks", "unit", "build", "e2e-build", "e2e"] as const;
   const needs = (results: Partial<Record<(typeof jobs)[number], Result>>) =>
     Object.fromEntries(jobs.map((job) => [job, { result: results[job] ?? "success" }]));
   /** Runs the real step in bash with the same env GitHub gives it; returns the exit code. */
-  function run(mode: string, results: Partial<Record<(typeof jobs)[number], Result>>): number {
+  function run(
+    mode: string,
+    results: Partial<Record<(typeof jobs)[number], Result>>,
+    event = "push",
+  ): number {
     try {
       execFileSync("bash", ["-e", "-c", script], {
         env: {
           ...process.env,
+          GITHUB_EVENT_NAME: event,
           NEEDS: JSON.stringify(needs(results)),
           MODE: mode,
         } as NodeJS.ProcessEnv,
@@ -1375,6 +1428,14 @@ describe("the ci summary script, run for real", () => {
     expect(script.split("\n").length).toBeGreaterThan(8);
   });
 
+  it.each(["pull_request", "pull_request_target", "workflow_run", "workflow_dispatch", ""])(
+    "rejects %s even if every result looks green or reusable",
+    (event) => {
+      expect(run("full", {}, event)).not.toBe(0);
+      expect(run("reused", skippedHeavy, event)).not.toBe(0);
+    },
+  );
+
   it("full: passes only when every job succeeded", () => {
     expect(run("full", {})).toBe(0);
     for (const job of jobs) {
@@ -1391,6 +1452,7 @@ describe("the ci summary script, run for real", () => {
         execFileSync("bash", ["-e", "-c", script], {
           env: {
             ...process.env,
+            GITHUB_EVENT_NAME: "push",
             NEEDS: JSON.stringify(partial),
             MODE: "full",
           } as NodeJS.ProcessEnv,
@@ -1407,6 +1469,7 @@ describe("the ci summary script, run for real", () => {
   it("reused: passes with the heavy jobs skipped on purpose, fails if checks or a heavy job failed", () => {
     expect(run("reused", skippedHeavy)).toBe(0);
     expect(run("reused", {})).toBe(0);
+    expect(run("reused", { ...skippedHeavy, scan: "failure" })).not.toBe(0);
     expect(run("reused", { ...skippedHeavy, checks: "failure" })).not.toBe(0);
     expect(run("reused", { ...skippedHeavy, checks: "skipped" })).not.toBe(0);
     expect(run("reused", { ...skippedHeavy, mode: "failure" })).not.toBe(0);

@@ -1,15 +1,8 @@
 name: CI
 
-# #3, #91, #98 — quality gates for every PR to develop/main, and the preview deploy after a green push to develop.
-# The repository is public, so standard runners are free: the goal is wall-clock time, and the work runs as parallel jobs
-# (checks, unit, the production builds, and phone and desktop e2e on SEPARATE runners). The job named `ci` at the bottom is
-# the one required check: it needs every job above it, always runs, and passes only if the mode's jobs all succeeded
-# (docs/ci.md). Root installs receive the repository's read-only, expiring Framebriar package token only for a push or a
-# same-repository pull request. A fork never receives private-package access. Deploy runs only on develop pushes.
-#
-# A draft pull request runs the cheap checks only, and its `ci` ends red on purpose, so a draft can never be mistaken for
-# validated; a ready pull request, and a push to develop or main, run everything. A push to develop whose files are
-# byte-identical to a pull request head that already passed the full run reuses that result.
+# #455 containment. Every PR runs only credential-free scans and a red required ci gate.
+# Private installs run only on develop/main pushes. This YAML cannot restrict a repository
+# secret from edited workflows or old runs. Owner-side containment is required (docs/ci.md).
 on:
   pull_request:
     branches:
@@ -30,9 +23,9 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
-  # quick (draft pull request), full, or reused (identical files already fully validated). Fails safe to full. Every
-  # heavy job waits for this one, so they can never disagree about the mode.
+  # The mode job and every install job are excluded from PRs, including drafts.
   mode:
+    if: github.event_name == 'push' && (github.ref == 'refs/heads/develop' || github.ref == 'refs/heads/main')
     # #397: pinned; ubuntu-latest (Ubuntu 26) lacks libicudata.so.74 for Playwright WebKit. Unpin after a Playwright bump supports Ubuntu 26.
     runs-on: ubuntu-24.04
     timeout-minutes: 10
@@ -48,11 +41,11 @@ jobs:
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version-file: .nvmrc
-          cache: npm
+          package-manager-cache: false
 
       - name: Install
         env:
-          NODE_AUTH_TOKEN: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && secrets.FRAMEBRIAR_PACKAGES_TOKEN || '' }}
+          NODE_AUTH_TOKEN: ${{ secrets.FRAMEBRIAR_PACKAGES_TOKEN }}
         run: npm ci --ignore-scripts
 
       - name: Run install scripts without package credential
@@ -68,8 +61,8 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: npx tsx scripts/ci-mode.ts
 
-  # Fast static checks. They run in every mode and start at once (they do not wait for the mode).
-  checks:
+  # Scans need no root install, private package permission or cache.
+  scan:
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:
@@ -79,32 +72,13 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0 # gitleaks scans history
+          persist-credentials: false
 
       # Secret scanning, first so a leaked secret fails the run before anything else spends time.
       - uses: gitleaks/gitleaks-action@ff98106e4c7b2bc287b24eaf42907196329070c7 # v2
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        with:
-          node-version-file: .nvmrc
-          cache: npm
-
-      - name: Install
-        env:
-          NODE_AUTH_TOKEN: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && secrets.FRAMEBRIAR_PACKAGES_TOKEN || '' }}
-        run: npm ci --ignore-scripts
-
-      - name: Run install scripts without package credential
-        run: npm rebuild esbuild unrs-resolver && node scripts/install-hooks.mjs
-
-      # Fails on any committed file over 1 MiB or any local database, build, test, dependency, or env file.
-      - name: Repository hygiene
-        run: npm run check:repo-hygiene
-
-      # Workflow syntax and expressions (actionlint, a pinned release verified by its published SHA-256, run from a
-      # temp directory), then our own contract: every action pinned to a full SHA, the deploy workflow's safety rules
-      # (#20) and this workflow's shape. Neither prints a secret or environment value.
       - name: Lint workflows (actionlint, pinned)
         env:
           ACTIONLINT_VERSION: 1.7.12
@@ -116,6 +90,31 @@ jobs:
           echo "${ACTIONLINT_SHA256}  ${archive}" | sha256sum -c -
           tar -xzf "$archive" -C "$RUNNER_TEMP" actionlint
           "$RUNNER_TEMP/actionlint" -color
+
+  checks:
+    needs: scan
+    if: github.event_name == 'push' && (github.ref == 'refs/heads/develop' || github.ref == 'refs/heads/main')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .nvmrc
+          package-manager-cache: false
+
+      - name: Install
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.FRAMEBRIAR_PACKAGES_TOKEN }}
+        run: npm ci --ignore-scripts
+
+      - name: Run install scripts without package credential
+        run: npm rebuild esbuild unrs-resolver && node scripts/install-hooks.mjs
+
+      # Fails on any committed file over 1 MiB or any local database, build, test, dependency, or env file.
+      - name: Repository hygiene
+        run: npm run check:repo-hygiene
 
       - name: Workflow contract (pinned actions, deploy safety rules, ci shape)
         run: npm run check:workflows
@@ -140,7 +139,7 @@ jobs:
   # Unit and integration tests with the 90% coverage gate.
   unit:
     needs: mode
-    if: needs.mode.outputs.mode == 'full'
+    if: github.event_name == 'push' && (github.ref == 'refs/heads/develop' || github.ref == 'refs/heads/main') && needs.mode.outputs.mode == 'full'
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
@@ -149,11 +148,11 @@ jobs:
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version-file: .nvmrc
-          cache: npm
+          package-manager-cache: false
 
       - name: Install
         env:
-          NODE_AUTH_TOKEN: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && secrets.FRAMEBRIAR_PACKAGES_TOKEN || '' }}
+          NODE_AUTH_TOKEN: ${{ secrets.FRAMEBRIAR_PACKAGES_TOKEN }}
         run: npm ci --ignore-scripts
 
       - name: Run install scripts without package credential
@@ -194,7 +193,7 @@ jobs:
   # no test-only code and no secrets. Both bundlers.
   build:
     needs: mode
-    if: needs.mode.outputs.mode == 'full'
+    if: github.event_name == 'push' && (github.ref == 'refs/heads/develop' || github.ref == 'refs/heads/main') && needs.mode.outputs.mode == 'full'
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
@@ -203,11 +202,11 @@ jobs:
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version-file: .nvmrc
-          cache: npm
+          package-manager-cache: false
 
       - name: Install
         env:
-          NODE_AUTH_TOKEN: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && secrets.FRAMEBRIAR_PACKAGES_TOKEN || '' }}
+          NODE_AUTH_TOKEN: ${{ secrets.FRAMEBRIAR_PACKAGES_TOKEN }}
         run: npm ci --ignore-scripts
 
       - name: Run install scripts without package credential
@@ -273,7 +272,7 @@ jobs:
   # never deployed and lives for a day, only in this workflow run.
   e2e-build:
     needs: mode
-    if: needs.mode.outputs.mode == 'full'
+    if: github.event_name == 'push' && (github.ref == 'refs/heads/develop' || github.ref == 'refs/heads/main') && needs.mode.outputs.mode == 'full'
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
@@ -282,11 +281,11 @@ jobs:
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version-file: .nvmrc
-          cache: npm
+          package-manager-cache: false
 
       - name: Install
         env:
-          NODE_AUTH_TOKEN: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && secrets.FRAMEBRIAR_PACKAGES_TOKEN || '' }}
+          NODE_AUTH_TOKEN: ${{ secrets.FRAMEBRIAR_PACKAGES_TOKEN }}
         run: npm ci --ignore-scripts
 
       - name: Run install scripts without package credential
@@ -312,7 +311,7 @@ jobs:
   e2e:
     name: e2e (${{ matrix.project }})
     needs: [mode, e2e-build]
-    if: needs.mode.outputs.mode == 'full'
+    if: github.event_name == 'push' && (github.ref == 'refs/heads/develop' || github.ref == 'refs/heads/main') && needs.mode.outputs.mode == 'full'
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     strategy:
@@ -331,11 +330,11 @@ jobs:
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version-file: .nvmrc
-          cache: npm
+          package-manager-cache: false
 
       - name: Install
         env:
-          NODE_AUTH_TOKEN: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && secrets.FRAMEBRIAR_PACKAGES_TOKEN || '' }}
+          NODE_AUTH_TOKEN: ${{ secrets.FRAMEBRIAR_PACKAGES_TOKEN }}
         run: npm ci --ignore-scripts
 
       - name: Run install scripts without package credential
@@ -429,7 +428,7 @@ jobs:
   #   reused - the checks succeeded and the heavy jobs were skipped on purpose (or succeeded);
   #   quick  - always red: this is a draft, the full validation did not run.
   ci:
-    needs: [mode, checks, unit, build, e2e-build, e2e]
+    needs: [mode, scan, checks, unit, build, e2e-build, e2e]
     if: always()
     runs-on: ubuntu-24.04
     timeout-minutes: 5
@@ -440,9 +439,11 @@ jobs:
           MODE: ${{ needs.mode.outputs.mode }}
         run: |
           result() { echo "$NEEDS" | jq -r --arg job "$1" '.[$job].result // "missing"'; }
-          for job in mode checks unit build e2e-build e2e; do echo "$job: $(result "$job")"; done
+          for job in mode scan checks unit build e2e-build e2e; do echo "$job: $(result "$job")"; done
           echo "mode: ${MODE:-unknown}"
           fail() { echo "::error::$1"; exit 1; }
+          [ "$GITHUB_EVENT_NAME" = push ] || fail "#455: Private validation is blocked. Public scans alone cannot approve a pull request."
+          [ "$(result scan)" = success ] || fail "the scan job did not succeed"
           [ "$(result mode)" = success ] || fail "the mode job did not succeed"
           [ "$(result checks)" = success ] || fail "the checks job did not succeed"
           case "$MODE" in
@@ -454,7 +455,7 @@ jobs:
               for job in unit build e2e-build e2e; do
                 case "$(result "$job")" in success|skipped) ;; *) fail "the $job job did not succeed" ;; esac
               done ;;
-            quick) fail "Cheap checks passed, but the full validation did not run on this draft. Mark the pull request ready for review to run it." ;;
+            quick) fail "Cheap checks passed, but the full validation did not run on this draft." ;;
             *) fail "unknown mode" ;;
           esac
 
