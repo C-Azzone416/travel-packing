@@ -26,6 +26,7 @@ const EXPECTED_TAGS = [
   "0013_flimsy_redwing",
   "0014_suitcase_cubes_laundry",
   "0015_suitcase_home_origin_mode_name",
+  "0016_toiletry_creation_receipts",
 ];
 
 // One in-memory Postgres for the file; each test starts from an empty public schema.
@@ -91,6 +92,7 @@ describe("migrateUp", () => {
       "saved_list_items",
       "saved_lists",
       "staples",
+      "toiletry_creation_receipts",
       "trip_item_progress",
       "trip_items",
       "trip_preferences",
