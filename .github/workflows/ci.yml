@@ -350,13 +350,17 @@ jobs:
       # (`--with-deps`); only the download is skipped on a cache hit.
       - name: Playwright version
         id: playwright
-        run: echo "version=$(npx playwright --version | awk '{print $2}')" >> "$GITHUB_OUTPUT"
+        run: |
+          echo "version=$(npx playwright --version | awk '{print $2}')" >> "$GITHUB_OUTPUT"
+          # ImageOS (e.g. ubuntu24) is set by the runner itself, so it is not in the `env` context: read it here.
+          # It changes with the Ubuntu major version but not with weekly image revisions (#397, #402).
+          echo "image=${ImageOS:?}" >> "$GITHUB_OUTPUT"
 
       - name: Cache Playwright browsers
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.cache/ms-playwright
-          key: playwright-${{ runner.os }}-${{ matrix.browser }}-${{ steps.playwright.outputs.version }}
+          key: playwright-${{ runner.os }}-${{ steps.playwright.outputs.image }}-${{ matrix.browser }}-${{ steps.playwright.outputs.version }}
 
       # GitHub's runner mirror list has repeatedly selected an EC2 mirror that stalls browser dependency downloads.
       # Prefer Ubuntu's primary signed archive for this apt-only step, retaining the signed security endpoint as fallback.

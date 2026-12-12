@@ -891,6 +891,11 @@ export function checkCiWorkflow(workflow: string): string[] {
     );
   if (!/key:\s*playwright-[^\n]*matrix\.browser/.test(e2e))
     problems.push("the Playwright cache key must include the browser");
+  if (
+    !/key:\s*playwright-[^\n]*steps\.playwright\.outputs\.image/.test(e2e) ||
+    !/echo "image=\$\{ImageOS:\?\}" >> "\$GITHUB_OUTPUT"/.test(e2e)
+  )
+    problems.push("the Playwright cache key must include the runner image (ImageOS)");
   if (!/fail-fast:\s*false/.test(e2e))
     problems.push("the e2e matrix must not cancel one project when the other fails");
   if (/^ {6}max-parallel:/m.test(e2e))

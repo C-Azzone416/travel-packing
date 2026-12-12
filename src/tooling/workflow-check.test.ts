@@ -28,6 +28,16 @@ function mutate(from: string | RegExp, to: string): string {
   return mutated;
 }
 
+/** Adds an environment to the `gate` job only, anchored on `  gate:` so a job above it cannot be retargeted. */
+function withGateEnvironment(text: string): string {
+  const mutated = text.replace(
+    /(^ {2}gate:\n(?:(?! {2}\S).*\n)*? {4}runs-on: [^\n]+\n)/m,
+    "$1    environment: production\n",
+  );
+  expect(mutated).not.toBe(text);
+  return mutated;
+}
+
 describe("the real workflows", () => {
   it.each(readdirSync(DIR).filter((name) => /\.ya?ml$/.test(name)))(
     "%s pins every action to a full commit SHA",
@@ -48,6 +58,20 @@ describe("the real workflows", () => {
     ).toMatch(/empty string/);
   });
 });
+describe("withGateEnvironment fixture", () => {
+  it("still targets gate when another job is inserted above it", () => {
+    const deploy = readFileSync(join(DIR, "deploy-vercel.yml"), "utf8");
+    const withJob = deploy.replace(
+      /^ {2}gate:\n/m,
+      "  lint:\n    runs-on: ubuntu-24.04\n    steps: []\n  gate:\n",
+    );
+    expect(withJob).not.toBe(deploy);
+    const mutated = withGateEnvironment(withJob);
+    expect(mutated).toMatch(/^ {2}gate:\n(?:.*\n)*? {4}environment: production\n/m);
+    expect(mutated).not.toMatch(/^ {2}lint:\n(?:(?! {2}\S).*\n)*? {4}environment:/m);
+  });
+});
+
 describe("unpinnedActions", () => {
   it.each([
     ["a tag", "      - uses: actions/checkout@v4"],
@@ -219,10 +243,7 @@ describe("checkDeployWorkflow: each rule fails when its line is broken", () => {
     ],
     [
       "the gate has an environment",
-      mutate(
-        "    runs-on: ubuntu-24.04\n",
-        "    environment: production\n    runs-on: ubuntu-24.04\n",
-      ),
+      withGateEnvironment(deploy),
       /gate job must not use a GitHub environment/,
     ],
     [
@@ -1120,6 +1141,16 @@ describe("checkCiWorkflow", () => {
       "a cache shared by both browsers",
       inJob("e2e", "-${{ matrix.browser }}-", "-"),
       /cache key must include the browser/,
+    ],
+    [
+      "a cache shared across Ubuntu image versions",
+      inJob("e2e", "-${{ steps.playwright.outputs.image }}", ""),
+      /cache key must include the runner image/,
+    ],
+    [
+      "an image output that is never written",
+      inJob("e2e", /echo "image=\$\{ImageOS:\?\}" >> "\$GITHUB_OUTPUT"\n/, ""),
+      /cache key must include the runner image/,
     ],
     [
       "fail-fast",
