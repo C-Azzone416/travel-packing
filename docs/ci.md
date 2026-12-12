@@ -2,10 +2,13 @@
 
 ## Package access during #455 containment
 
-**Every PR stays blocked.** Draft, ready, same-repository, fork and Dependabot PRs run the same public scans on open,
+**Do not merge while `ci` is red.** This is a procedural gate. GitHub may still allow a merge unless branch
+protections or rulesets enforce it. Verify those settings separately.
+
+Draft, ready, same-repository, fork and Dependabot PRs run the same public scans on open,
 synchronize, reopen and ready-for-review events. Only `scan` and the required `ci` run. Neither installs dependencies,
 restores caches, deploys or requests package access. `scan` uses the read-only GitHub token. `ci` fails explicitly
-even when both scans pass. Marking ready, retrying or providing a local result cannot unlock a merge. There is no
+even when both scans pass. Marking ready, retrying or providing a local result cannot satisfy the gate. There is no
 reviewed PR validation path enabled in this revision.
 
 The six root install job definitions run only on pushes to `develop` or `main`. They use
