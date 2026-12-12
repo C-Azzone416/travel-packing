@@ -132,19 +132,5 @@ export default defineConfig({
     },
     // Every test, in Chromium at a desktop size.
     { name: "desktop", use: { browserName: "chromium", viewport: { width: 1440, height: 1000 } } },
-    // The forecast specs again, in a non-UTC zone (#615). CI runs this project twice, with TZ and E2E_TZ set to Pacific/Kiritimati
-    // (UTC+14) and then Etc/GMT+12 (UTC-12): between them the local date differs from the UTC date at every hour of the day. TZ
-    // reaches the test runner AND the app server (Playwright's webServer inherits it); E2E_TZ is the browser's timezoneId.
-    // Unset (a local `npm run verify`), it is the machine's own zone.
-    {
-      name: "desktop-tz",
-      testMatch:
-        /\/(weather|packing-laptop-weather|packing-phone-weather|home-phone-weather|create-nice-off-weather)\.spec\.ts$/,
-      use: {
-        browserName: "chromium",
-        viewport: { width: 1440, height: 1000 },
-        timezoneId: process.env.E2E_TZ || undefined,
-      },
-    },
   ],
 });

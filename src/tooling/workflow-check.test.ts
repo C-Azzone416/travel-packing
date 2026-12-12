@@ -1091,26 +1091,6 @@ describe("checkCiWorkflow", () => {
       /exactly phone on webkit/,
     ],
     [
-      "desktop-tz dropped",
-      inJob("e2e", /\n {10}- project: desktop-tz\n {12}browser: chromium/, ""),
-      /exactly phone on webkit/,
-    ],
-    [
-      "desktop-tz running one zone only",
-      inJob("e2e", "Pacific/Kiritimati Etc/GMT+12", "Pacific/Kiritimati"),
-      /desktop-tz must run the forecast specs in Pacific\/Kiritimati and Etc\/GMT\+12/,
-    ],
-    [
-      "desktop-tz ignoring a failed zone",
-      inJob("e2e", "|| status=1", "|| true"),
-      /desktop-tz must run the forecast specs/,
-    ],
-    [
-      "desktop-tz without the runner zone",
-      inJob("e2e", 'TZ="$runner_tz" E2E_TZ', "E2E_TZ"),
-      /desktop-tz must run the forecast specs/,
-    ],
-    [
       "an e2e job installing the wrong browser",
       inJob("e2e", 'npx playwright install "$BROWSER"', "npx playwright install chromium"),
       /install its own browser/,

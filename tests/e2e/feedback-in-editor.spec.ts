@@ -50,7 +50,7 @@ async function openEditorOnTrip(page: Page) {
 /** Signed in, connected, on the San Diego trip with Edit trip open on Packing preferences. */
 async function openEditor(page: Page, size?: { width: number; height: number }) {
   // A short desktop window so the editor's body overflows (the phone already is short).
-  if (size && test.info().project.name.startsWith("desktop")) await page.setViewportSize(size);
+  if (size && test.info().project.name === "desktop") await page.setViewportSize(size);
   await connectedOnTrips(page);
   await openTripPage(page);
   await openEditorOnTrip(page);

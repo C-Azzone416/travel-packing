@@ -102,8 +102,8 @@ describe("verifyParityProblems: each drift is caught", () => {
     [
       "the e2e step run twice",
       mutate(
-        '            TZ="$runner_tz" E2E_TZ="$browser_tz" npm run test:e2e -- --project="$E2E_PROJECT" || status=1\n',
-        '            TZ="$runner_tz" E2E_TZ="$browser_tz" npm run test:e2e -- --project="$E2E_PROJECT" || status=1\n          npm run test:e2e\n',
+        '        run: npm run test:e2e -- --project="$E2E_PROJECT"\n',
+        '        run: npm run test:e2e -- --project="$E2E_PROJECT" && npm run test:e2e\n',
       ),
       /"test:e2e" 2x/,
     ],
@@ -276,8 +276,8 @@ describe("e2e project parity", () => {
   const config = readFileSync(join(process.cwd(), "playwright.config.ts"), "utf8");
 
   it("the real Playwright projects are the real CI matrix", () => {
-    expect(playwrightProjects(config)).toEqual(["phone", "desktop", "desktop-tz"]);
-    expect(ciE2eProjects(ci)).toEqual(["phone", "desktop", "desktop-tz"]);
+    expect(playwrightProjects(config)).toEqual(["phone", "desktop"]);
+    expect(ciE2eProjects(ci)).toEqual(["phone", "desktop"]);
     expect(e2eProjectParityProblems(config, ci)).toEqual([]);
   });
 

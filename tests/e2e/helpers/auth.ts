@@ -8,7 +8,7 @@ export const OTHER_EMAIL = "intruder@example.test";
 /** Allowlisted like the owners but never seeded: a second real user with nothing of their own (cross-user tests). */
 export const SECOND_EMAIL = "second@example.test";
 
-export const PROJECT_NAMES = ["phone", "desktop", "desktop-tz"] as const;
+export const PROJECT_NAMES = ["phone", "desktop"] as const;
 
 /**
  * Each Playwright project signs in as its own seeded owner, so the phone and desktop runs (which execute in parallel

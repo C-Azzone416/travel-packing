@@ -34,7 +34,7 @@ Parallel jobs in one workflow (`.github/workflows/ci.yml`):
   pull requests receive an empty token and fail closed at install. The workflow's `GITHUB_TOKEN` has no package permission.
   The deploy still runs only for a push to `develop`.
 - `npm run check:workflows` enforces all of this with a mutant test per rule: the job set, every heavy job gated on the mode, gitleaks
-  first, the e2e matrix being exactly phone, desktop and desktop-tz (the forecast specs in Pacific/Kiritimati and Etc/GMT+12) on separate runners, the artifact being named, hidden-file-inclusive and
+  first, the e2e matrix being exactly phone and desktop on separate runners, the artifact being named, hidden-file-inclusive and
   one-day, the production build never carrying the e2e flag, and the deploy workflow never touching an artifact.
 
 ## Modes
