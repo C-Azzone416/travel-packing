@@ -891,9 +891,14 @@ export function checkCiWorkflow(workflow: string): string[] {
     );
   if (!/key:\s*playwright-[^\n]*matrix\.browser/.test(e2e))
     problems.push("the Playwright cache key must include the browser");
+  const cacheKey = (stepLines(e2e, "Cache Playwright browsers") ?? [])
+    .map((line) => line.replace(/\s+#.*$/, ""))
+    .find((line) => line.startsWith("key:"));
+  const imageStep = stepLines(e2e, "Playwright version") ?? [];
   if (
-    !/key:\s*playwright-[^\n]*steps\.playwright\.outputs\.image/.test(e2e) ||
-    !/echo "image=\$\{ImageOS:\?\}" >> "\$GITHUB_OUTPUT"/.test(e2e)
+    !cacheKey?.includes("steps.playwright.outputs.image") ||
+    !imageStep.includes("id: playwright") ||
+    !imageStep.some((line) => /^echo "image=\$\{ImageOS:\?\}" >> "\$GITHUB_OUTPUT"$/.test(line))
   )
     problems.push("the Playwright cache key must include the runner image (ImageOS)");
   if (!/fail-fast:\s*false/.test(e2e))

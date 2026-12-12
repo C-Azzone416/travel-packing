@@ -1148,6 +1148,23 @@ describe("checkCiWorkflow", () => {
       /cache key must include the runner image/,
     ],
     [
+      "the image named only in a comment on the key line",
+      inJob(
+        "e2e",
+        "-${{ steps.playwright.outputs.image }}-${{ matrix.browser }}-${{ steps.playwright.outputs.version }}",
+        "-${{ matrix.browser }}-${{ steps.playwright.outputs.version }} # steps.playwright.outputs.image",
+      ),
+      /cache key must include the runner image/,
+    ],
+    [
+      "the image echoed in a different step",
+      inJob("e2e", /(          echo "image=\$\{ImageOS:\?\}" >> "\$GITHUB_OUTPUT"\n)/, "").replace(
+        "      - name: Cache Playwright browsers",
+        '      - name: Elsewhere\n        run: echo "image=${ImageOS:?}" >> "$GITHUB_OUTPUT"\n\n      - name: Cache Playwright browsers',
+      ),
+      /cache key must include the runner image/,
+    ],
+    [
       "an image output that is never written",
       inJob("e2e", /echo "image=\$\{ImageOS:\?\}" >> "\$GITHUB_OUTPUT"\n/, ""),
       /cache key must include the runner image/,
