@@ -714,15 +714,22 @@ export function checkCiWorkflow(workflow: string): string[] {
   // #455. The entire credential-bearing job must be absent on every PR. This
   // catches policy drift in reviewed YAML, not secret placement or old reruns.
   const pushOnly =
-    "github.event_name == 'push' && (github.ref == 'refs/heads/develop' || github.ref == 'refs/heads/main')";
+    "github.event_name == 'push' && (github.ref == 'refs/heads/develop' || github.ref == 'refs/heads/main') && github.ref_protected";
   const rootInstall = [
     "- name: Install",
     "env:",
-    "NODE_AUTH_TOKEN: ${{ secrets.FRAMEBRIAR_PACKAGES_TOKEN }}",
+    "NODE_AUTH_TOKEN: ${{ secrets.REVIEWED_PACKAGE_READ }}",
     "run: npm ci --ignore-scripts",
   ];
+  // #455: the credential lives only in this empty-by-default environment (develop/main only, no deployment object).
+  const environment =
+    "    environment:\n      name: reviewed-package-ci\n      deployment: false\n";
   for (const name of ["mode", "checks", ...HEAVY_JOBS]) {
     const job = body(name) ?? "";
+    if (!job.includes(environment))
+      problems.push(
+        `${name} must use exactly the reviewed-package-ci environment with deployment: false`,
+      );
     const heavy = name !== "mode" && name !== "checks";
     const condition = heavy ? pushOnly + " && needs.mode.outputs.mode == 'full'" : pushOnly;
     if (/^ {4}if: (.*)$/m.exec(job)?.[1] !== condition)
@@ -749,15 +756,19 @@ export function checkCiWorkflow(workflow: string): string[] {
       !/run:\s*npm rebuild esbuild unrs-resolver && node scripts\/install-hooks\.mjs/.test(
         scripts[0],
       ) ||
-      /NODE_AUTH_TOKEN|FRAMEBRIAR_PACKAGES_TOKEN/.test(scripts[0])
+      /NODE_AUTH_TOKEN|FRAMEBRIAR_PACKAGES_TOKEN|REVIEWED_PACKAGE_READ/.test(scripts[0])
     ) {
       problems.push(
         `${name}'s dependency lifecycle scripts must run once without package credentials`,
       );
     }
   }
-  if ((workflow.match(/secrets\.FRAMEBRIAR_PACKAGES_TOKEN/g) ?? []).length !== 6)
-    problems.push("the Framebriar package secret may appear only on the six trusted root installs");
+  if ((workflow.match(/secrets\.REVIEWED_PACKAGE_READ/g) ?? []).length !== 6)
+    problems.push("the package secret may appear only on the six trusted root installs");
+  if (/FRAMEBRIAR_PACKAGES_TOKEN/.test(workflow))
+    problems.push("the retired repository package secret must not be referenced by ci");
+  if ((workflow.match(/^\s*environment:/gm) ?? []).length !== 6)
+    problems.push("only the six trusted root install jobs may use an environment");
   for (const name of jobs)
     if (/^ {6}packages:\s*/m.test(body(name) ?? ""))
       problems.push(`${name}'s explicit permissions must not grant package access`);
@@ -774,7 +785,7 @@ export function checkCiWorkflow(workflow: string): string[] {
     const job = body(name) ?? "";
     if (!/^ {4}timeout-minutes:\s*\d+/m.test(job))
       problems.push(`the ${name} job needs a timeout-minutes`);
-    if (/secrets\.(?!GITHUB_TOKEN\b|FRAMEBRIAR_PACKAGES_TOKEN\b)/.test(job))
+    if (/secrets\.(?!GITHUB_TOKEN\b|REVIEWED_PACKAGE_READ\b)/.test(job))
       problems.push(`the ${name} job must read no secret but GITHUB_TOKEN or the package token`);
     if (/secrets:\s*inherit/.test(job)) problems.push(`the ${name} job must not inherit secrets`);
     if (/continue-on-error/.test(job))
@@ -798,7 +809,7 @@ export function checkCiWorkflow(workflow: string): string[] {
     problems.push("the scan job must run in every mode and need nothing");
   for (const name of ["scan", "ci"]) {
     if (
-      /FRAMEBRIAR_PACKAGES_TOKEN|NODE_AUTH_TOKEN|actions\/(?:cache|setup-node)|npm ci|environment:/i.test(
+      /FRAMEBRIAR_PACKAGES_TOKEN|REVIEWED_PACKAGE_READ|NODE_AUTH_TOKEN|actions\/(?:cache|setup-node)|npm ci|environment:/i.test(
         body(name) ?? "",
       )
     )

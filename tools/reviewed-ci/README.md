@@ -1,4 +1,6 @@
-# Restricted validation proposal for #455
+# Restricted validation proposal for #455 (DEFERRED)
+
+**Deferred and inactive; superseded for push validation by the `reviewed-package-ci` environment jobs in `ci.yml` (docs/ci.md).** This fixture assumes a human approver distinct from the initiator and a dispatch workflow registered on `main`. The environment now has no required reviewer, so those assumptions do not hold. Do not move it under `.github/workflows` or activate it. A future protected-push evidence bridge needs its own design. The rest is historical.
 
 **Inactive.** The YAML in this directory is a review fixture outside Actions. The public PR gate stays red. A green scan, a draft or a manual rerun cannot authorize private access. Keep reusable package credentials out of repository, organization-wide and Dependabot secrets. Never restore the old secret to recover a build.
 

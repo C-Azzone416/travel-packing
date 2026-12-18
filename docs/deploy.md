@@ -71,7 +71,7 @@ The Vercel CLI is installed from its own lockfile, `tools/vercel-cli` (the exact
 version in `package.json`. Bump either in a PR.
 
 The deploy install fetches the pinned private Framebriar SDK with the
-`FRAMEBRIAR_PACKAGES_TOKEN` Actions secret. Verify scope and expiry with the issuer. That step uses `npm ci --ignore-scripts`; a separate credential-free step runs
+`FRAMEBRIAR_PACKAGES_TOKEN` Actions secret. **That secret is retired: deploy installs fail closed until the deploy stage (own `preview`/`production` credential design, see [CI](ci.md)) lands.** Verify scope and expiry with the issuer. That step uses `npm ci --ignore-scripts`; a separate credential-free step runs
 only the pinned `esbuild` and `unrs-resolver` lifecycle scripts required by the toolchain. `vercel build` skips dependency installation and receives no package credential. The secret is
 stored only in GitHub Actions, never Vercel, and the production-capable `VERCEL_TOKEN` is not exposed to install or build.
 

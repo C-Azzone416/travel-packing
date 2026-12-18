@@ -1,8 +1,10 @@
 name: CI
 
 # #455 containment. Every PR runs only credential-free scans and a red required ci gate.
-# Private installs run only on develop/main pushes. This YAML cannot restrict a repository
-# secret from edited workflows or old runs. Owner-side containment is required (docs/ci.md).
+# Private installs run only on develop/main pushes, in the `reviewed-package-ci` environment (branches develop and main only,
+# deployment:false: no deployment object). The package credential is that environment's REVIEWED_PACKAGE_READ secret, never a
+# repository, organization or Dependabot secret. This YAML cannot restrict an edited workflow on those branches: the agent
+# author, fresh PR review and security review before each protected merge are that gate (docs/ci.md).
 on:
   pull_request:
     branches:
@@ -25,9 +27,12 @@ concurrency:
 jobs:
   # The mode job and every install job are excluded from PRs, including drafts.
   mode:
-    if: github.event_name == 'push' && (github.ref == 'refs/heads/develop' || github.ref == 'refs/heads/main')
+    if: github.event_name == 'push' && (github.ref == 'refs/heads/develop' || github.ref == 'refs/heads/main') && github.ref_protected
     # #397: pinned; ubuntu-latest (Ubuntu 26) lacks libicudata.so.74 for Playwright WebKit. Unpin after a Playwright bump supports Ubuntu 26.
     runs-on: ubuntu-24.04
+    environment:
+      name: reviewed-package-ci
+      deployment: false
     timeout-minutes: 10
     permissions:
       contents: read
@@ -45,7 +50,7 @@ jobs:
 
       - name: Install
         env:
-          NODE_AUTH_TOKEN: ${{ secrets.FRAMEBRIAR_PACKAGES_TOKEN }}
+          NODE_AUTH_TOKEN: ${{ secrets.REVIEWED_PACKAGE_READ }}
         run: npm ci --ignore-scripts
 
       - name: Run install scripts without package credential
@@ -93,8 +98,11 @@ jobs:
 
   checks:
     needs: scan
-    if: github.event_name == 'push' && (github.ref == 'refs/heads/develop' || github.ref == 'refs/heads/main')
+    if: github.event_name == 'push' && (github.ref == 'refs/heads/develop' || github.ref == 'refs/heads/main') && github.ref_protected
     runs-on: ubuntu-24.04
+    environment:
+      name: reviewed-package-ci
+      deployment: false
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -106,7 +114,7 @@ jobs:
 
       - name: Install
         env:
-          NODE_AUTH_TOKEN: ${{ secrets.FRAMEBRIAR_PACKAGES_TOKEN }}
+          NODE_AUTH_TOKEN: ${{ secrets.REVIEWED_PACKAGE_READ }}
         run: npm ci --ignore-scripts
 
       - name: Run install scripts without package credential
@@ -139,8 +147,11 @@ jobs:
   # Unit and integration tests with the 90% coverage gate.
   unit:
     needs: mode
-    if: github.event_name == 'push' && (github.ref == 'refs/heads/develop' || github.ref == 'refs/heads/main') && needs.mode.outputs.mode == 'full'
+    if: github.event_name == 'push' && (github.ref == 'refs/heads/develop' || github.ref == 'refs/heads/main') && github.ref_protected && needs.mode.outputs.mode == 'full'
     runs-on: ubuntu-24.04
+    environment:
+      name: reviewed-package-ci
+      deployment: false
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -152,7 +163,7 @@ jobs:
 
       - name: Install
         env:
-          NODE_AUTH_TOKEN: ${{ secrets.FRAMEBRIAR_PACKAGES_TOKEN }}
+          NODE_AUTH_TOKEN: ${{ secrets.REVIEWED_PACKAGE_READ }}
         run: npm ci --ignore-scripts
 
       - name: Run install scripts without package credential
@@ -193,8 +204,11 @@ jobs:
   # no test-only code and no secrets. Both bundlers.
   build:
     needs: mode
-    if: github.event_name == 'push' && (github.ref == 'refs/heads/develop' || github.ref == 'refs/heads/main') && needs.mode.outputs.mode == 'full'
+    if: github.event_name == 'push' && (github.ref == 'refs/heads/develop' || github.ref == 'refs/heads/main') && github.ref_protected && needs.mode.outputs.mode == 'full'
     runs-on: ubuntu-24.04
+    environment:
+      name: reviewed-package-ci
+      deployment: false
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -206,7 +220,7 @@ jobs:
 
       - name: Install
         env:
-          NODE_AUTH_TOKEN: ${{ secrets.FRAMEBRIAR_PACKAGES_TOKEN }}
+          NODE_AUTH_TOKEN: ${{ secrets.REVIEWED_PACKAGE_READ }}
         run: npm ci --ignore-scripts
 
       - name: Run install scripts without package credential
@@ -272,8 +286,11 @@ jobs:
   # never deployed and lives for a day, only in this workflow run.
   e2e-build:
     needs: mode
-    if: github.event_name == 'push' && (github.ref == 'refs/heads/develop' || github.ref == 'refs/heads/main') && needs.mode.outputs.mode == 'full'
+    if: github.event_name == 'push' && (github.ref == 'refs/heads/develop' || github.ref == 'refs/heads/main') && github.ref_protected && needs.mode.outputs.mode == 'full'
     runs-on: ubuntu-24.04
+    environment:
+      name: reviewed-package-ci
+      deployment: false
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -285,7 +302,7 @@ jobs:
 
       - name: Install
         env:
-          NODE_AUTH_TOKEN: ${{ secrets.FRAMEBRIAR_PACKAGES_TOKEN }}
+          NODE_AUTH_TOKEN: ${{ secrets.REVIEWED_PACKAGE_READ }}
         run: npm ci --ignore-scripts
 
       - name: Run install scripts without package credential
@@ -311,8 +328,11 @@ jobs:
   e2e:
     name: e2e (${{ matrix.project }})
     needs: [mode, e2e-build]
-    if: github.event_name == 'push' && (github.ref == 'refs/heads/develop' || github.ref == 'refs/heads/main') && needs.mode.outputs.mode == 'full'
+    if: github.event_name == 'push' && (github.ref == 'refs/heads/develop' || github.ref == 'refs/heads/main') && github.ref_protected && needs.mode.outputs.mode == 'full'
     runs-on: ubuntu-24.04
+    environment:
+      name: reviewed-package-ci
+      deployment: false
     timeout-minutes: 30
     strategy:
       fail-fast: false
@@ -334,7 +354,7 @@ jobs:
 
       - name: Install
         env:
-          NODE_AUTH_TOKEN: ${{ secrets.FRAMEBRIAR_PACKAGES_TOKEN }}
+          NODE_AUTH_TOKEN: ${{ secrets.REVIEWED_PACKAGE_READ }}
         run: npm ci --ignore-scripts
 
       - name: Run install scripts without package credential

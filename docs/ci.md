@@ -11,35 +11,38 @@ restores caches, deploys or requests package access. `scan` uses the read-only G
 even when both scans pass. Marking ready, retrying or providing a local result cannot satisfy the gate. There is no
 reviewed PR validation path enabled in this revision.
 
-The six root install job definitions run only on pushes to `develop` or `main`. They use
-`FRAMEBRIAR_PACKAGES_TOKEN` only for `npm ci --ignore-scripts` with setup-node caching disabled. The selected
-lifecycle scripts run later without package credentials. These jobs rely on the pushed files being trusted.
-The checker's rules detect drift in this workflow. **They cannot restrict a repository secret, prevent an edited
-workflow from referencing it or fix previous workflow revisions.**
+The six root install job definitions (`mode`, `checks`, `unit`, `build`, `e2e-build`, `e2e`) run only on pushes to
+`develop` or `main` and only when `github.ref_protected` is true (a runtime guard on every one of them, in addition to the environment's branch
+list; an unprotected ref skips them and `ci` fails). Each runs in the GitHub environment `reviewed-package-ci` with `deployment: false` (no deployment
+object). The environment allows only `develop` and `main`, has no admin bypass and holds the one package credential as
+the encrypted secret `REVIEWED_PACKAGE_READ`: a classic `read:packages` token created by the package owner, never a
+repository, organization or Dependabot secret, and never present in a pull request job, cache or artifact. It reaches
+only `npm ci --ignore-scripts` (setup-node caching disabled); the selected lifecycle scripts run later without it.
+The environment has no human approval step. Containment before a protected merge is the agent chain: author, fresh
+independent PR review, then security review of the exact head. The checker's rules detect drift in this workflow. **They
+cannot restrict an edited workflow on `develop` or `main`**, so review every change that touches a workflow, a manifest
+or the environment name as a credential change.
 
-### Owner approval and activation
+**Still red on purpose.** Every pull request `ci` still fails (see above), so no PR to `main`, including a release,
+can merge yet. A protected-push evidence bridge (a trusted PR gate that verifies a green push run for the exact tree) is
+the next stage. This revision does **not** unblock a release.
 
-1. Review the exact change independently in QA, then security. Review the trusted-branch bootstrap separately.
-   A successful `develop` push can deploy Preview. Keep the release lane and Production separate.
-2. Inventory secret names, placement, consumers, restrictions, issuer, scope, expiry, sharing and package grants
-   without retrieving values. Include Actions, Dependabot, deployment and any wider organization grants.
-   Verify actual branch and environment protections and required reviewers before trusting them.
-3. With owner approval, stop affected queued or running jobs, remove broad PR access and have the issuer revoke
-   or rotate the old credential. Verify old reruns cannot recover access. Inspect prior cache and artifact access
-   and agree on cleanup, including the [deploy cache](deploy.md). Record the evidence window and gaps.
+**Deploy installs are the next stage.** `deploy-vercel.yml` still names the retired `FRAMEBRIAR_PACKAGES_TOKEN`, and the
+`preview` and `production` environments hold no package secret, so deploys fail closed. Do not copy the secret into them
+unreviewed: `preview` has no reviewers. Production already excludes the feedback SDK from its build, so a public-only
+install may be possible there; Preview needs the SDK. Decide both separately, without changing Preview behavior silently.
+
+### Activation checklist
+
+1. Independent QA, then security review of the exact head. A successful `develop` push can deploy Preview; keep the
+   release lane and Production separate.
+2. The owner confirms the environment (branches `develop`/`main`, no admin bypass, no PR-job access) by metadata only,
+   inventories secret names without values, and the issuer confirms old credential revocation, grants and expiry.
    Do not assume a package grant to this public repository excludes forks. Do not add a Dependabot secret.
-4. Keep installs blocked until a separately reviewed, branch-restricted replacement is authorized for trusted
-   consumers. Removing a repository secret can also block push checks and deploy installs. Roll back by keeping
-   access disabled. Never restore repository-wide access to make a check green.
-5. Before enabling PR validation, require a trusted, manually approved workflow bound to the exact head, base,
-   workflow revision and manifest hashes. Verify again after approval and before accepting evidence. Validate file
-   types, permitted registries and SDK pin/integrity before fetching from trusted inputs with isolated npm config,
-   home and cache. Disable scripts, clean up even on failure and remove credentials before checking out or running
-   target code. No deploy capability, application secrets, public dependency exports or shared caches.
-6. Prove that the required gate verifies trusted run identity, every required job and artifact provenance for
-   that exact revision. Reject missing, changed, stale, failed or partial evidence. Preserve full test and build
-   coverage and keep unrelated checks required. See [#455](https://github.com/C-Azzone416/travel-packing/issues/455)
-   for activation and negative tests.
+3. Only after the review route lands, the package owner pastes the new token into `reviewed-package-ci` as
+   `REVIEWED_PACKAGE_READ`. No agent handles the value. If an assumption fails, remove the secret and revoke the token.
+4. [`tools/reviewed-ci`](../tools/reviewed-ci/README.md) is a deferred, inactive design for a human-approved workflow.
+   It is not part of this path. See [#455](https://github.com/C-Azzone416/travel-packing/issues/455).
 
 ## Shape
 

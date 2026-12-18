@@ -875,9 +875,39 @@ describe("checkCiWorkflow", () => {
       inJob(
         "unit",
         "      - name: Run install scripts without package credential\n        run:",
-        "      - name: Run install scripts without package credential\n        env:\n          NODE_AUTH_TOKEN: ${{ secrets.FRAMEBRIAR_PACKAGES_TOKEN }}\n        run:",
+        "      - name: Run install scripts without package credential\n        env:\n          NODE_AUTH_TOKEN: ${{ secrets.REVIEWED_PACKAGE_READ }}\n        run:",
       ),
       /unit's dependency lifecycle scripts must run once without package credentials/,
+    ],
+    [
+      "an install job that no longer requires a protected ref",
+      inJob("checks", " && github.ref_protected", ""),
+      /checks job must run only on develop\/main pushes/,
+    ],
+    [
+      "an install job without the protected environment",
+      inJob("unit", /^    environment:\n.*\n.*\n/m, ""),
+      /unit must use exactly the reviewed-package-ci environment/,
+    ],
+    [
+      "a deployment object for the install environment",
+      inJob("build", "      deployment: false", "      deployment: true"),
+      /build must use exactly the reviewed-package-ci environment/,
+    ],
+    [
+      "the retired repository secret",
+      inJob("mode", "secrets.REVIEWED_PACKAGE_READ", "secrets.FRAMEBRIAR_PACKAGES_TOKEN"),
+      /retired repository package secret|may appear only on the six trusted root installs/,
+    ],
+    [
+      "an environment on the PR-reachable scan",
+      inJob("scan", "    permissions:", "    environment: reviewed-package-ci\n    permissions:"),
+      /scan must run without private installs, cache or environment access/,
+    ],
+    [
+      "a second environment name",
+      inJob("e2e", "name: reviewed-package-ci", "name: preview"),
+      /e2e must use exactly the reviewed-package-ci environment/,
     ],
     [
       "an explicit permission block adds package read",
