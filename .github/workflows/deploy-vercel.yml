@@ -74,12 +74,21 @@ jobs:
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version-file: .nvmrc
-          cache: npm
+          package-manager-cache: false
 
-      - name: Install
-        env:
-          NODE_AUTH_TOKEN: ${{ secrets.FRAMEBRIAR_PACKAGES_TOKEN }}
-        run: npm ci --ignore-scripts
+      # #455 stage 3a. No package credential reaches this job. Production never needs the private SDK (next.config.ts stubs every
+      # feedback module), so it installs anonymously from the public registry with manifests derived without the SDK; the helper then
+      # restores the exact source manifests and proves it (git diff, SDK absent) before anything builds. Preview needs the SDK and has
+      # no credential of its own, so it fails closed here.
+      - name: Install without package credential (production)
+        if: env.TARGET == 'production'
+        run: node scripts/public-install.mjs
+
+      - name: Preview needs the private SDK (fail closed)
+        if: env.TARGET == 'preview'
+        run: |
+          echo "::error::Preview needs the private Framebriar SDK, and this environment holds no package credential. Nothing was installed or deployed."
+          exit 1
 
       # Dependency lifecycle scripts are untrusted install-time code. Run them only after the step-scoped package
       # credential is gone. The repo's own prepare script installs its local git hooks and is harmless on the runner.

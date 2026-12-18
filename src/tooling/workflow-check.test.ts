@@ -125,12 +125,64 @@ describe("checkDeployWorkflow: each rule fails when its line is broken", () => {
       /must not grant the repository token package access/,
     ],
     [
-      "a root install loses its package token",
+      "the retired package secret returns on an install",
       mutate(
-        /      - name: Install\n        env:\n          NODE_AUTH_TOKEN: \$\{\{ secrets\.FRAMEBRIAR_PACKAGES_TOKEN \}\}\n        run: npm ci --ignore-scripts/,
-        "      - name: Install\n        run: npm ci --ignore-scripts",
+        "        run: node scripts/public-install.mjs",
+        "        env:\n          NODE_AUTH_TOKEN: ${{ secrets.FRAMEBRIAR_PACKAGES_TOKEN }}\n        run: node scripts/public-install.mjs",
       ),
-      /deploy job must give the Framebriar secret/,
+      /must not reference any package credential/,
+    ],
+    [
+      "the new package secret appears in the deploy workflow",
+      mutate(
+        "      - name: Build\n        run:",
+        "      - name: Build\n        env:\n          X: ${{ secrets.REVIEWED_PACKAGE_READ }}\n        run:",
+      ),
+      /must not reference any package credential/,
+    ],
+    [
+      "an npm cache is restored for the deploy",
+      mutate("          package-manager-cache: false\n", "          cache: npm\n"),
+      /must not restore or save an npm cache/,
+    ],
+    [
+      "a plain root npm ci comes back",
+      mutate(
+        "        run: node scripts/public-install.mjs",
+        "        run: npm ci --ignore-scripts",
+      ),
+      /only through scripts\/public-install\.mjs/,
+    ],
+    [
+      "the anonymous install runs for Preview too",
+      mutate(
+        "        if: env.TARGET == 'production'\n        run: node scripts/public-install.mjs",
+        "        run: node scripts/public-install.mjs",
+      ),
+      /Production public install step must be exactly as reviewed/,
+    ],
+    [
+      "the anonymous install is removed",
+      mutate(/      - name: Install without package credential \(production\)\n.*\n.*\n\n/, ""),
+      /Production public install step must be exactly as reviewed/,
+    ],
+    [
+      "the Preview refusal stops failing",
+      mutate("          exit 1\n", "          exit 0\n"),
+      /Preview refusal step must be exactly as reviewed/,
+    ],
+    [
+      "the Preview refusal is removed",
+      mutate(/      - name: Preview needs the private SDK \(fail closed\)[\s\S]*?exit 1\n\n/, ""),
+      /Preview refusal step must be exactly as reviewed/,
+    ],
+    [
+      "dependency scripts run before the anonymous install",
+      mutate(
+        "      - name: Install without package credential (production)",
+        "      - name: Run install scripts without package credential\n        run: npm rebuild esbuild unrs-resolver && node scripts/install-hooks.mjs\n\n      - name: Install without package credential (production)",
+      ),
+      /must run before any dependency script/,
     ],
     [
       "vercel build receives the package token",
