@@ -84,21 +84,23 @@ export function derive(packageText, lockText) {
   };
 }
 
-/** The environment npm gets: no credential of any kind, no npm config, only the public registry. */
+// Only what npm needs to run. Everything else (tokens, DATABASE_URL*, OWNER_EMAIL_ALLOWLIST, SEED_*, GitHub and Vercel variables...) is
+// left behind, so no secret can reach npm or a package's tooling, and no inherited npm config can add a registry.
+const ALLOWED =
+  /^(?:PATH|HOME|USER|LOGNAME|LANG|LANGUAGE|LC_[A-Z]+|TERM|TZ|TMPDIR|CI|GITHUB_ACTIONS)$/;
+
+/** The environment npm gets: an allowlist, the public registry only, and a fresh private cache, userconfig and globalconfig. */
 export function anonymousEnv(env, scratch) {
   const clean = Object.fromEntries(
-    Object.entries(env).filter(
-      ([key]) =>
-        !/^(?:npm_config_|npm_package_)|TOKEN|SECRET|PASSWORD|AUTH|^GH_|^GITHUB_(?!ACTIONS$|WORKSPACE$)|PACKAGE_READ/i.test(
-          key,
-        ),
-    ),
+    Object.entries(env).filter(([key, value]) => ALLOWED.test(key) && typeof value === "string"),
   );
   return {
     ...clean,
     NPM_CONFIG_REGISTRY: PUBLIC,
+    NPM_CONFIG_CACHE: join(scratch, "cache"),
     NPM_CONFIG_USERCONFIG: join(scratch, "user.npmrc"),
     NPM_CONFIG_GLOBALCONFIG: join(scratch, "global.npmrc"),
+    NPM_CONFIG_UPDATE_NOTIFIER: "false",
   };
 }
 

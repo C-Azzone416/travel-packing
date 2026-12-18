@@ -128,11 +128,15 @@ describe("derive", () => {
 });
 
 describe("anonymousEnv", () => {
-  it("drops every credential and npm config, keeps the PATH, and pins the public registry", () => {
+  it("keeps only what npm needs, pins the public registry and gives npm a fresh private cache and config", () => {
     const env = anonymousEnv(
       {
         PATH: "/bin",
         HOME: "/h",
+        LANG: "C",
+        LC_ALL: "C",
+        CI: "true",
+        GITHUB_ACTIONS: "true",
         NODE_AUTH_TOKEN: "a",
         NPM_TOKEN: "b",
         GH_TOKEN: "c",
@@ -143,17 +147,30 @@ describe("anonymousEnv", () => {
         npm_config__authToken: "h",
         NPM_CONFIG_REGISTRY: "https://evil.test/",
         NPM_CONFIG_USERCONFIG: "/evil",
-        GITHUB_ACTIONS: "true",
+        NPM_CONFIG_CACHE: "/shared",
+        DATABASE_URL: "i",
+        DATABASE_URL_UNPOOLED: "j",
+        OWNER_EMAIL_ALLOWLIST: "k",
+        SEED_DATABASE_URL: "l",
+        NEON_AUTH_COOKIE_SECRET: "m",
+        NODE_OPTIONS: "--require /evil.js",
+        GITHUB_WORKSPACE: "/w",
+        ACTIONS_RUNTIME_TOKEN: "n",
       },
       "/scratch",
     );
     expect(env).toEqual({
       PATH: "/bin",
       HOME: "/h",
+      LANG: "C",
+      LC_ALL: "C",
+      CI: "true",
       GITHUB_ACTIONS: "true",
       NPM_CONFIG_REGISTRY: "https://registry.npmjs.org/",
+      NPM_CONFIG_CACHE: "/scratch/cache",
       NPM_CONFIG_USERCONFIG: "/scratch/user.npmrc",
       NPM_CONFIG_GLOBALCONFIG: "/scratch/global.npmrc",
+      NPM_CONFIG_UPDATE_NOTIFIER: "false",
     });
   });
 });
@@ -199,7 +216,12 @@ describe("install (real git repository, fake npm)", () => {
         readFileSync(join(dir, n), "utf8") ===
         { "package.json": packageText, "package-lock.json": lockText, ".npmrc": npmrc }[n],
     );
-  const env = { PATH: process.env.PATH, NODE_AUTH_TOKEN: "must-not-reach-npm", GH_TOKEN: "x" };
+  const env = {
+    PATH: process.env.PATH,
+    NODE_AUTH_TOKEN: "must-not-reach-npm",
+    GH_TOKEN: "x",
+    DATABASE_URL: "must-not-reach-npm-db",
+  };
 
   it("runs npm on derived, token-free, .npmrc-free inputs, then restores the exact bytes and proves it", () => {
     const cwd = repo();
@@ -218,7 +240,8 @@ describe("install (real git repository, fake npm)", () => {
     expect(install({ cwd, env, run: runWith(npm) })).toBe(0);
     const [args, hasSdk, hasNpmrc, passed] = seen.split("|");
     expect([args, hasSdk, hasNpmrc]).toEqual(["ci --ignore-scripts", "false", "false"]);
-    expect(passed).not.toMatch(/must-not-reach-npm|GH_TOKEN/);
+    expect(passed).not.toMatch(/must-not-reach-npm|GH_TOKEN|DATABASE_URL/);
+    expect(passed).toContain("/cache");
     expect(sameBytes(cwd)).toBe(true);
     expect(
       git(
