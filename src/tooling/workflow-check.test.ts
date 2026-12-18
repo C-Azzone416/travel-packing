@@ -862,7 +862,7 @@ describe("checkCiWorkflow", () => {
     ],
     [
       "the summary no longer fails closed on PRs",
-      inJob("ci", /^.*GITHUB_EVENT_NAME.*$/m, ""),
+      inJob("ci", /^.*= push \] \|\| fail.*$/m, ""),
       /must reject PRs/,
     ],
     [
@@ -1277,10 +1277,52 @@ describe("checkCiWorkflow", () => {
     [
       "the summary missing a job",
       mutateCi(
-        "needs: [mode, scan, checks, unit, build, e2e-build, e2e]",
-        "needs: [mode, scan, checks, unit, build, e2e-build]",
+        "needs: [mode, scan, checks, unit, build, e2e-build, e2e, bridge]",
+        "needs: [mode, scan, checks, unit, build, e2e-build, bridge]",
       ),
       /ci job must need e2e$/m,
+    ],
+    [
+      "the summary ignoring the bridge",
+      mutateCi(
+        "needs: [mode, scan, checks, unit, build, e2e-build, e2e, bridge]",
+        "needs: [mode, scan, checks, unit, build, e2e-build, e2e]",
+      ),
+      /ci job must need bridge/,
+    ],
+    [
+      "the summary passing any PR base",
+      inJob("ci", '"$GITHUB_BASE_REF" = main', '"$GITHUB_BASE_REF" != ""'),
+      /only into main with a successful bridge/,
+    ],
+    [
+      "the bridge running for forks or other bases",
+      inJob("bridge", /^ {4}if: .+$/m, "    if: github.event_name == 'pull_request'"),
+      /same-repository pull requests into main/,
+    ],
+    [
+      "the bridge gaining write access",
+      inJob("bridge", "      contents: read\n", "      contents: write\n"),
+      /permissions must be exactly read-only/,
+    ],
+    [
+      "the bridge using an environment",
+      inJob("bridge", "    steps:", "    environment: reviewed-package-ci\n    steps:"),
+      /no environment, cache, install, artifact or secret/,
+    ],
+    [
+      "the bridge installing packages",
+      inJob(
+        "bridge",
+        "run: node scripts/ci-tree-bridge.mjs",
+        "run: npm ci && node scripts/ci-tree-bridge.mjs",
+      ),
+      /no environment, cache, install/,
+    ],
+    [
+      "the bridge running the pull request's own helper",
+      inJob("bridge", "          ref: refs/heads/develop\n", ""),
+      /check out develop/,
     ],
     ["the summary skippable", inJob("ci", "    if: always()\n", ""), /must always run/],
     [
@@ -1291,8 +1333,8 @@ describe("checkCiWorkflow", () => {
     [
       "the summary needing the deploy",
       mutateCi(
-        "needs: [mode, scan, checks, unit, build, e2e-build, e2e]",
-        "needs: [mode, scan, checks, unit, build, e2e-build, e2e, deploy]",
+        "needs: [mode, scan, checks, unit, build, e2e-build, e2e, bridge]",
+        "needs: [mode, scan, checks, unit, build, e2e-build, e2e, bridge, deploy]",
       ),
       /only the jobs it summarises/,
     ],
@@ -1423,19 +1465,26 @@ describe("the ci summary script, run for real", () => {
   const script = stepScript(ciJob(ci, "ci") ?? "", "Every job must have succeeded");
   type Result = "success" | "failure" | "cancelled" | "skipped";
   const jobs = ["mode", "scan", "checks", "unit", "build", "e2e-build", "e2e"] as const;
-  const needs = (results: Partial<Record<(typeof jobs)[number], Result>>) =>
-    Object.fromEntries(jobs.map((job) => [job, { result: results[job] ?? "success" }]));
+  const needs = (results: Partial<Record<(typeof jobs)[number] | "bridge", Result>>) =>
+    Object.fromEntries(
+      [...jobs, "bridge" as const].map((job) => [
+        job,
+        { result: results[job] ?? (job === "bridge" ? "skipped" : "success") },
+      ]),
+    );
   /** Runs the real step in bash with the same env GitHub gives it; returns the exit code. */
   function run(
     mode: string,
-    results: Partial<Record<(typeof jobs)[number], Result>>,
+    results: Partial<Record<(typeof jobs)[number] | "bridge", Result>>,
     event = "push",
+    baseRef = "",
   ): number {
     try {
       execFileSync("bash", ["-e", "-c", script], {
         env: {
           ...process.env,
           GITHUB_EVENT_NAME: event,
+          GITHUB_BASE_REF: baseRef,
           NEEDS: JSON.stringify(needs(results)),
           MODE: mode,
         } as NodeJS.ProcessEnv,
@@ -1465,6 +1514,23 @@ describe("the ci summary script, run for real", () => {
       expect(run("reused", skippedHeavy, event)).not.toBe(0);
     },
   );
+
+  describe("pull requests into main (the tree bridge)", () => {
+    const pr = (results: Parameters<typeof run>[1], base = "main", event = "pull_request") =>
+      run("", { mode: "skipped", checks: "skipped", ...skippedHeavy, ...results }, event, base);
+    it("passes only with a successful bridge and scan, whatever the skipped private jobs say", () => {
+      expect(pr({ bridge: "success" })).toBe(0);
+      for (const bad of ["failure", "cancelled", "skipped"] as const)
+        expect(pr({ bridge: bad }), `bridge ${bad}`).not.toBe(0);
+      expect(pr({ bridge: "success", scan: "failure" })).not.toBe(0);
+    });
+    it("is red for any other base or event, even with a successful bridge", () => {
+      for (const base of ["develop", "release/v1", ""])
+        expect(pr({ bridge: "success" }, base), base).not.toBe(0);
+      for (const event of ["push", "pull_request_target", "workflow_run", "workflow_dispatch"])
+        expect(pr({ bridge: "success" }, "main", event), event).not.toBe(0);
+    });
+  });
 
   it("full: passes only when every job succeeded", () => {
     expect(run("full", {})).toBe(0);

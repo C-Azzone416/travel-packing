@@ -632,6 +632,7 @@ export const MIN_CI_TIMEOUT_MINUTES = 35;
 /** The jobs `ci.yml` may have. A new job must be added here, to the `ci` job's needs and to its summary script together. */
 export const CI_JOBS = [
   "mode",
+  "bridge",
   "scan",
   "checks",
   "unit",
@@ -644,7 +645,7 @@ export const CI_JOBS = [
 /** The jobs that wait for the mode and run only in full mode. */
 const HEAVY_JOBS = ["unit", "build", "e2e-build", "e2e"] as const;
 /** The jobs the `ci` summary waits for (everything but itself and the deploy). */
-const SUMMARY_NEEDS = ["mode", "scan", "checks", ...HEAVY_JOBS] as const;
+const SUMMARY_NEEDS = ["mode", "bridge", "scan", "checks", ...HEAVY_JOBS] as const;
 
 /** The job names a `needs:` line or list names, from the job's own text. */
 function jobNeeds(job: string): string[] {
@@ -796,6 +797,41 @@ export function checkCiWorkflow(workflow: string): string[] {
     if (!(timeout >= MIN_CI_TIMEOUT_MINUTES / 2))
       problems.push(`the ${name} job's timeout-minutes must leave room for a slow runner`);
   }
+
+  // #455 bridge: the only job a main PR needs. Credential-free, read-only, no install, cache, environment or artifact. The helper
+  // it runs is checked out from protected develop (never the pull request's tree). Editing this workflow in a PR still needs review.
+  const bridge = body("bridge") ?? "";
+  if (
+    /^ {4}if: (.*)$/m.exec(bridge)?.[1] !==
+    "github.event_name == 'pull_request' && github.base_ref == 'main' && github.event.pull_request.head.repo.full_name == github.repository"
+  )
+    problems.push("the bridge job must run only for same-repository pull requests into main");
+  if (
+    !/^ {4}permissions:\n {6}contents: read\n {6}actions: read(?: #.*)?\n {6}pull-requests: read\n/m.test(
+      bridge,
+    )
+  )
+    problems.push(
+      "the bridge job's permissions must be exactly read-only contents, actions and pull-requests",
+    );
+  if (
+    /environment:|actions\/(?:cache|upload-artifact|download-artifact)|npm |npx |secrets\.|NODE_AUTH_TOKEN|REVIEWED_PACKAGE_READ|persist-credentials:\s*true/.test(
+      bridge,
+    ) ||
+    !/persist-credentials:\s*false/.test(bridge) ||
+    !/^ {10}ref: refs\/heads\/develop$/m.test(bridge)
+  )
+    problems.push(
+      "the bridge job must check out develop and have no environment, cache, install, artifact or secret",
+    );
+  if (
+    !/^ {10}GH_TOKEN: \$\{\{ github\.token \}\}$/m.test(bridge) ||
+    !/run: node scripts\/ci-tree-bridge\.mjs$/m.test(bridge)
+  )
+    problems.push(
+      "the bridge job must run scripts/ci-tree-bridge.mjs with only the read-only github.token",
+    );
+  if (jobNeeds(bridge).length > 0) problems.push("the bridge job must need nothing");
 
   // The mode job decides once for everyone.
   const mode = body("mode") ?? "";
@@ -1000,6 +1036,13 @@ export function checkCiWorkflow(workflow: string): string[] {
   const script = stepScript(ci, "Every job must have succeeded");
   if (!script.includes('[ "$GITHUB_EVENT_NAME" = push ] || fail'))
     problems.push("the ci summary must reject PRs until protected validation is available");
+  if (
+    !script.includes(
+      'if [ "$GITHUB_EVENT_NAME" = pull_request ] && [ "$GITHUB_BASE_REF" = main ] && [ "$(result bridge)" = success ]; then',
+    ) ||
+    script.indexOf("= pull_request ]") > script.indexOf('[ "$GITHUB_EVENT_NAME" = push ] || fail')
+  )
+    problems.push("the ci summary may pass a pull request only into main with a successful bridge");
   for (const piece of ["quick)", "full)", "reused)", "fail"])
     if (!script.includes(piece))
       problems.push(`the ci summary must handle ${piece.replace(")", "")}`);
