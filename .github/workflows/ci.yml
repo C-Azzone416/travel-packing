@@ -66,6 +66,38 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: npx tsx scripts/ci-mode.ts
 
+  # PRs into main only. Credential-free evidence: the PR's tree must equal the tree of a completed, successful, FULL develop push run
+  # (scripts/ci-tree-bridge.mjs reads it from the GitHub API). No environment, cache, install, artifact or secret; read-only token.
+  bridge:
+    if: github.event_name == 'pull_request' && github.base_ref == 'main' && github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      actions: read # reads develop's `ci` runs and jobs
+      pull-requests: read
+    steps:
+      # The helper comes from protected develop, not from the pull request's own tree (a PR cannot edit the code that judges it).
+      # This does not make the Actions check tamper-proof: a PR that edits this workflow is still caught only by review.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: refs/heads/develop
+          persist-credentials: false
+          sparse-checkout: |
+            scripts/ci-tree-bridge.mjs
+            .nvmrc
+          sparse-checkout-cone-mode: false
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .nvmrc
+          package-manager-cache: false
+
+      - name: Verify the tree was validated on develop
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node scripts/ci-tree-bridge.mjs
+
   # Scans need no root install, private package permission or cache.
   scan:
     runs-on: ubuntu-24.04
@@ -448,7 +480,7 @@ jobs:
   #   reused - the checks succeeded and the heavy jobs were skipped on purpose (or succeeded);
   #   quick  - always red: this is a draft, the full validation did not run.
   ci:
-    needs: [mode, scan, checks, unit, build, e2e-build, e2e]
+    needs: [mode, scan, checks, unit, build, e2e-build, e2e, bridge]
     if: always()
     runs-on: ubuntu-24.04
     timeout-minutes: 5
@@ -459,9 +491,15 @@ jobs:
           MODE: ${{ needs.mode.outputs.mode }}
         run: |
           result() { echo "$NEEDS" | jq -r --arg job "$1" '.[$job].result // "missing"'; }
-          for job in mode scan checks unit build e2e-build e2e; do echo "$job: $(result "$job")"; done
+          for job in mode scan checks unit build e2e-build e2e bridge; do echo "$job: $(result "$job")"; done
           echo "mode: ${MODE:-unknown}"
           fail() { echo "::error::$1"; exit 1; }
+          # A pull request into main passes only on the bridge's proof that its exact tree already passed full develop validation.
+          if [ "$GITHUB_EVENT_NAME" = pull_request ] && [ "$GITHUB_BASE_REF" = main ] && [ "$(result bridge)" = success ]; then
+            [ "$(result scan)" = success ] || fail "the scan job did not succeed"
+            echo "tree validated on develop"
+            exit 0
+          fi
           [ "$GITHUB_EVENT_NAME" = push ] || fail "#455: Private validation is blocked. Public scans alone cannot approve a pull request."
           [ "$(result scan)" = success ] || fail "the scan job did not succeed"
           [ "$(result mode)" = success ] || fail "the mode job did not succeed"

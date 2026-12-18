@@ -27,9 +27,20 @@ independent PR review, then security review of the exact head. The checker's rul
 cannot restrict an edited workflow on `develop` or `main`**, so review every change that touches a workflow, a manifest
 or the environment name as a credential change.
 
-**Still red on purpose.** Every pull request `ci` still fails (see above), so no PR to `main`, including a release,
-can merge yet. A protected-push evidence bridge (a trusted PR gate that verifies a green push run for the exact tree) is
-the next stage. This revision does **not** unblock a release.
+**Pull requests into `main` (the tree bridge).** Every PR to `develop` still ends with a red `ci`. A PR into `main` (for example
+a release) runs one extra credential-free job, `bridge` (`scripts/ci-tree-bridge.mjs`, Node built-ins only, read-only
+`github.token`, no environment, cache, install, artifact or secret), and `ci` is green only when it succeeds. The bridge reads
+GitHub's API and passes only when: the PR is open, ready, same-repository and based on `main`; the merge-ref commit has exactly the
+parents `[current main tip, PR head]` and the **same tree as the head**; and the newest `ci.yml` **push** run on `develop` in this
+repository whose `head_commit.tree_id` is that tree (any status: queued, running, failed or cancelled counts, newest by
+`created_at`, ties to the higher run id) is completed and successful, with `mode`, `scan`, `checks`, `unit`, `build`,
+`e2e-build`, `e2e (phone)`, `e2e (desktop)` and `ci` each a success on its latest attempt (a reused or skipped heavy job is not
+evidence), and its commit is still in `develop`'s history. The whole run must be `success`, so a failed Preview deploy keeps the
+bridge red. Everything is rechecked once more before accepting. No retries or polling: an API error, malformed metadata or a search
+that cannot establish the newest matching run (the list is newest-first, capped at 10 pages) fails closed. The helper is checked
+out from protected `develop`, not from the PR, but a PR that edits `ci.yml` can still forge the Actions check: the agent review
+chain stays the trust boundary. Because the merge tree must equal the head tree, a release version bump must land on `develop`
+and pass there first; then refresh the release branch to that validated tree. This does **not** fix deploy credentials (below).
 
 **Deploy installs are the next stage.** `deploy-vercel.yml` still names the retired `FRAMEBRIAR_PACKAGES_TOKEN`, and the
 `preview` and `production` environments hold no package secret, so deploys fail closed. Do not copy the secret into them
@@ -56,6 +67,7 @@ Parallel jobs in one workflow (`.github/workflows/ci.yml`):
 
 | Job         | Runs in                 | What                                                                                                                                                                                                                                       |
 | ----------- | ----------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `bridge`    | PR into main            | Tree evidence from a green full develop push run (above).                                                                                                                                                                                  |
 | `scan`      | every run               | gitleaks with full history, then pinned actionlint.                                                                                                                                                                                        |
 | `mode`      | push                    | Decides `full` or `reused` (below). Every heavy job waits for it.                                                                                                                                                                          |
 | `checks`    | push, after scan        | Repo hygiene, workflow contract, dependency audit, locked CLI install, lint, typecheck.                                                                                                                                                    |
@@ -69,7 +81,7 @@ Parallel jobs in one workflow (`.github/workflows/ci.yml`):
 - **`ci` is the stable name** read by the review gate (`npm run ci:gate`), the production release check and the deploy. Adding or
   renaming the jobs above it never changes what is required. It decides from the mode: **full** needs every job `success` (a
   skipped or cancelled job is a failure); **reused** needs `mode`, `scan` and `checks` to succeed, and the heavy jobs skipped on purpose
-  (or successful). During containment, all PRs skip `mode` and fail `ci`, including drafts.
+  (or successful). During containment, PRs skip `mode` and fail `ci`, including drafts, except a ready same-repository PR into `main` whose `bridge` succeeds.
   `src/tooling/workflow-check.test.ts` runs the real step script for every combination.
 - Running phone and desktop on **one** 2-core runner was tried (#91) and broke the app's server; separate runners are what make
   the split work. The browser download is cached by Playwright version.
