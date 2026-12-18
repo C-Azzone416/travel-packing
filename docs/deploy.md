@@ -70,16 +70,14 @@ reviewed credential-isolation design; otherwise it will fail closed because depe
 The Vercel CLI is installed from its own lockfile, `tools/vercel-cli` (the exact version, every transitive and its integrity hash; `npm ci --prefix tools/vercel-cli --ignore-scripts`, then on the PATH; never a global install or `npx`), and `VERCEL_CLI_VERSION` in the workflow must equal the locked version: see [tools/vercel-cli/README.md](../tools/vercel-cli/README.md) for how to upgrade it. `@neondatabase/auth` is pinned to an exact
 version in `package.json`. Bump either in a PR.
 
-The deploy install fetches the pinned private Framebriar SDK with the
-`FRAMEBRIAR_PACKAGES_TOKEN` Actions secret. **That secret is retired: deploy installs fail closed until the deploy stage (own `preview`/`production` credential design, see [CI](ci.md)) lands.** Verify scope and expiry with the issuer. That step uses `npm ci --ignore-scripts`; a separate credential-free step runs
-only the pinned `esbuild` and `unrs-resolver` lifecycle scripts required by the toolchain. `vercel build` skips dependency installation and receives no package credential. The secret is
-stored only in GitHub Actions, never Vercel, and the production-capable `VERCEL_TOKEN` is not exposed to install or build.
-
-The [#455 containment plan](ci.md#owner-approval-and-activation) blocks PR validation. It leaves deployment
-unchanged. The deploy workflow still requests an npm cache, and old caches may persist. Before enabling trusted
-access, review cache contents and access limits by metadata, retire any unsafe caches with approval and prevent
-new shared private-package caches. Coordinate credential removal with deploy consumers. A missing secret must
-block the install, never prompt a fallback or a grant to PRs.
+The deploy workflow holds no package credential and restores no npm cache. **Production** installs anonymously with
+`node scripts/public-install.mjs`: manifests derived without the private Framebriar SDK (Production's build stubs every feedback
+module) feed `npm ci --ignore-scripts` from the public registry only; `.npmrc` is hidden just for that install, and the exact
+original `package.json`, `package-lock.json` and `.npmrc` are restored byte for byte even if npm fails, then `git diff` must be
+clean and `node_modules/@masra91` absent. A separate credential-free step runs the pinned `esbuild` and `unrs-resolver` lifecycle
+scripts. **Preview needs the SDK** and its environment has no package credential, so its install step fails with an explicit error
+(see [CI](ci.md#package-access-during-455-containment)). `vercel build` skips dependency installation, and the production-capable
+`VERCEL_TOKEN` is not exposed to install or build.
 
 ## Things to know
 

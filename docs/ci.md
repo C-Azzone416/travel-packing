@@ -42,10 +42,14 @@ out from protected `develop`, not from the PR, but a PR that edits `ci.yml` can 
 chain stays the trust boundary. Because the merge tree must equal the head tree, a release version bump must land on `develop`
 and pass there first; then refresh the release branch to that validated tree. This does **not** fix deploy credentials (below).
 
-**Deploy installs are the next stage.** `deploy-vercel.yml` still names the retired `FRAMEBRIAR_PACKAGES_TOKEN`, and the
-`preview` and `production` environments hold no package secret, so deploys fail closed. Do not copy the secret into them
-unreviewed: `preview` has no reviewers. Production already excludes the feedback SDK from its build, so a public-only
-install may be possible there; Preview needs the SDK. Decide both separately, without changing Preview behavior silently.
+**Deploy installs (stage 3a).** `deploy-vercel.yml` holds no package credential and no npm cache. **Production** installs anonymously
+from the public registry through `scripts/public-install.mjs`: it derives manifests without the one private dependency (the SDK,
+which Production never builds in; any other non-public URL or missing integrity hash is rejected), hides `.npmrc` only for
+`npm ci --ignore-scripts` with no credential in the environment, then always restores the exact original bytes and proves
+`git diff` is clean and `node_modules/@masra91` absent before anything builds. **Preview needs the SDK**, has no credential, and
+fails closed at its install step: a Preview deploy after a green develop push still turns that run red, so the bridge cannot pass
+that tree. That is deliberate and awaiting an owner choice (Preview credential route and separation from the CI run); no secret
+is copied into `preview` or `production`.
 
 ### Activation checklist
 

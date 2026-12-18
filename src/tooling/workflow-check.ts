@@ -68,6 +68,20 @@ export function stepLines(workflow: string, namePrefix: string): string[] | null
   return out;
 }
 
+/** #455 stage 3a: Production's only install (anonymous, public registry, SDK-free) and Preview's honest refusal. Exactly as reviewed. */
+export const PUBLIC_INSTALL_STEP = [
+  "- name: Install without package credential (production)",
+  "if: env.TARGET == 'production'",
+  "run: node scripts/public-install.mjs",
+];
+export const PREVIEW_REFUSAL_STEP = [
+  "- name: Preview needs the private SDK (fail closed)",
+  "if: env.TARGET == 'preview'",
+  "run: |",
+  'echo "::error::Preview needs the private Framebriar SDK, and this environment holds no package credential. Nothing was installed or deployed."',
+  "exit 1",
+];
+
 /** The three steps that decide whether the stable alias moves, exactly as reviewed (#96). Any change is a deliberate edit here. */
 export const ALIAS_HEAD_STEP = [
   "- name: Is this run still the develop head? (preview only)",
@@ -196,20 +210,39 @@ export function checkDeployWorkflow(workflow: string): string[] {
   if (!/scripts\/require-ci\.ts/.test(requireCi))
     problems.push("the CI check must run scripts/require-ci.ts");
 
-  // The private SDK is fetched with the repository's expiring read-only package token. The gate remains dependency- and
-  // secret-free; the credential reaches only npm's fetch-only application install. Dependency lifecycle scripts run in
-  // a later credential-free step, and Vercel's second install is disabled in vercel.json.
+  // #455 stage 3a: this workflow holds no package credential at all. Production installs anonymously through the one reviewed helper
+  // (the pinned steps below); Preview fails closed. Dependency lifecycle scripts run later, and Vercel's own install is disabled.
   const permissionBlock = /^permissions:\n((?: {2}.*\n)*)/m.exec(workflow)?.[1] ?? "";
   if (/^ {2}packages:\s*/m.test(permissionBlock))
     problems.push("the deploy workflow must not grant the repository token package access");
   if (stepsOf(jobBody(workflow, "gate") ?? "", "run: npm ci\n").length !== 0)
     problems.push("the release gate must not install dependencies or receive the package secret");
-  const installs = stepsOf(jobBody(workflow, "deploy") ?? "", "run: npm ci --ignore-scripts\n");
+  if (/FRAMEBRIAR_PACKAGES_TOKEN|REVIEWED_PACKAGE_READ|NODE_AUTH_TOKEN/.test(workflow))
+    problems.push("the deploy workflow must not reference any package credential");
+  const setup = stepsOf(jobBody(workflow, "deploy") ?? "", "uses: actions/setup-node@");
   if (
-    installs.length !== 1 ||
-    !/NODE_AUTH_TOKEN:\s*\$\{\{\s*secrets\.FRAMEBRIAR_PACKAGES_TOKEN\s*\}\}/.test(installs[0])
+    setup.length !== 1 ||
+    !/^ {10}package-manager-cache: false$/m.test(setup[0]) ||
+    /^ +cache:/m.test(setup[0])
   )
-    problems.push("the deploy job must give the Framebriar secret only to its root npm ci step");
+    problems.push("the deploy job must not restore or save an npm cache");
+  const deployJob = jobBody(workflow, "deploy") ?? "";
+  if (
+    stepsOf(deployJob, "npm ci --ignore-scripts\n").length !== 0 ||
+    /npm install\b/.test(deployJob)
+  )
+    problems.push(
+      "the deploy job must install dependencies only through scripts/public-install.mjs",
+    );
+  const at = (needle: string) => deployJob.indexOf(needle);
+  if (
+    at("scripts/public-install.mjs") < 0 ||
+    at("scripts/public-install.mjs") > at("Run install scripts without package credential") ||
+    at("Preview needs the private SDK") > at("Run install scripts without package credential")
+  )
+    problems.push(
+      "the anonymous install and the Preview refusal must run before any dependency script",
+    );
   const installScripts = stepsOf(
     jobBody(workflow, "deploy") ?? "",
     "Run install scripts without package credential",
@@ -281,8 +314,6 @@ export function checkDeployWorkflow(workflow: string): string[] {
       problems.push(`${check} must run after build and before deploy`);
     }
   }
-  if (count(/NODE_AUTH_TOKEN:/g) !== 1)
-    problems.push("NODE_AUTH_TOKEN may appear only on the deploy root fetch-only install");
   const cliInstall =
     stepsOf(jobBody(workflow, "deploy") ?? "", "Install the locked Vercel CLI")[0] ?? "";
   if (/NODE_AUTH_TOKEN/.test(cliInstall))
@@ -378,6 +409,8 @@ export function checkDeployWorkflow(workflow: string): string[] {
     ["Production alias smoke test", PROD_SMOKE_STEP, "Production alias smoke test"],
     ["Smoke test", DEPLOY_SMOKE_STEP, "deployment smoke test"],
     ["Check the deploy environment", DEPLOY_ENV_STEP, "deployment environment check"],
+    ["Install without package credential", PUBLIC_INSTALL_STEP, "Production public install"],
+    ["Preview needs the private SDK", PREVIEW_REFUSAL_STEP, "Preview refusal"],
     ["Install the locked Vercel CLI", CLI_INSTALL_STEP, "locked Vercel CLI install"],
     ["Put the locked Vercel CLI on the PATH", CLI_PATH_STEP, "Vercel CLI PATH"],
     ["Delete superseded Preview deployments", CLEANUP_STEP, "Preview cleanup"],
