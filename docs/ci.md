@@ -2,8 +2,11 @@
 
 ## Package access during #455 containment
 
-**Do not merge while `ci` is red.** This is a procedural gate. GitHub may still allow a merge unless branch
-protections or rulesets enforce it. Verify those settings separately.
+**Do not merge to `main` (including a release) unless the required `ci` is green.** Red `ci` is never full validation.
+The one exception is the intentionally red bootstrap: a `develop` containment PR may merge only after author, fresh
+separate QA, then security review, and every status check GitHub actually requires (none are required on `develop`
+today). Protected-push `ci` must then validate it, and nothing deploys until that run is green. This changes no GitHub
+rule and allows no `main` bypass. GitHub may still allow a merge unless rulesets enforce it; verify those separately.
 
 Draft, ready, same-repository, fork and Dependabot PRs run the same public scans on open,
 synchronize, reopen and ready-for-review events. Only `scan` and the required `ci` run. Neither installs dependencies,
@@ -12,8 +15,9 @@ even when both scans pass. Marking ready, retrying or providing a local result c
 reviewed PR validation path enabled in this revision.
 
 The six root install job definitions (`mode`, `checks`, `unit`, `build`, `e2e-build`, `e2e`) run only on pushes to
-`develop` or `main` and only when `github.ref_protected` is true (a runtime guard on every one of them, in addition to the environment's branch
-list; an unprotected ref skips them and `ci` fails). Each runs in the GitHub environment `reviewed-package-ci` with `deployment: false` (no deployment
+`develop` or `main` and only when `github.ref_protected` is true (an extra fail-closed flag on every one of them, not
+branch isolation or proof of strong review rules: the rulesets may mark every branch protected. The boundary is the exact
+`develop`/`main` ref guards plus the environment's branch policy; an unprotected ref skips them and `ci` fails). Each runs in the GitHub environment `reviewed-package-ci` with `deployment: false` (no deployment
 object). The environment allows only `develop` and `main`, has no admin bypass and holds the one package credential as
 the encrypted secret `REVIEWED_PACKAGE_READ`: a classic `read:packages` token created by the package owner, never a
 repository, organization or Dependabot secret, and never present in a pull request job, cache or artifact. It reaches
@@ -39,8 +43,10 @@ install may be possible there; Preview needs the SDK. Decide both separately, wi
 2. The owner confirms the environment (branches `develop`/`main`, no admin bypass, no PR-job access) by metadata only,
    inventories secret names without values, and the issuer confirms old credential revocation, grants and expiry.
    Do not assume a package grant to this public repository excludes forks. Do not add a Dependabot secret.
-3. Only after the review route lands, the package owner pastes the new token into `reviewed-package-ci` as
-   `REVIEWED_PACKAGE_READ`. No agent handles the value. If an assumption fails, remove the secret and revoke the token.
+3. Staging is not activation. Once the exact `main`/`develop` environment policy is verified (it is, and the secret
+   count is still 0), the package owner may stage the new token in `reviewed-package-ci` as `REVIEWED_PACKAGE_READ`
+   while fresh reviews finish. No protected merge of the new consumer happens until QA and security pass. No agent
+   handles the value. If an assumption fails, remove the secret and revoke the token.
 4. [`tools/reviewed-ci`](../tools/reviewed-ci/README.md) is a deferred, inactive design for a human-approved workflow.
    It is not part of this path. See [#455](https://github.com/C-Azzone416/travel-packing/issues/455).
 
