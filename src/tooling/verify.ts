@@ -126,6 +126,70 @@ export const VERIFY_STEPS: readonly VerifyStep[] = [
     command: npm("check:client-bundle"),
     quick: false,
   },
+  // The deploy will flag Production (FEEDBACK_PRODUCTION_BUILD=1): that build must carry the feedback feature and still no capture,
+  // e2e-only code or server secret in the browser files. CI's build job does the same, before the Preview output (which goes last).
+  {
+    id: "build:production-feedback",
+    label: "Production build with feedback switched on",
+    command: npm("build:production-feedback"),
+    quick: false,
+  },
+  {
+    id: "check:production-feedback-in-build",
+    label:
+      "flagged Production build: feedback UI, server routes and SDK chunks present, no browser credential code",
+    command: npm("check:production-feedback-in-build"),
+    quick: false,
+  },
+  {
+    id: "check:no-capture-in-build",
+    label: "No screenshot capture in the flagged Production build",
+    command: npm("check:no-capture-in-build"),
+    quick: false,
+  },
+  {
+    id: "check:no-e2e-in-build",
+    label: "No e2e code in the flagged Production build",
+    command: npm("check:no-e2e-in-build"),
+    quick: false,
+  },
+  {
+    id: "check:client-bundle",
+    label: "Client bundle scan of the flagged Production build",
+    command: npm("check:client-bundle"),
+    quick: false,
+  },
+  {
+    id: "build:production-feedback:webpack",
+    label: "Webpack Production build with feedback switched on",
+    command: npm("build:production-feedback:webpack"),
+    quick: false,
+  },
+  {
+    id: "check:production-feedback-in-build",
+    label:
+      "flagged webpack Production build: feedback UI, server routes and SDK chunks present, no browser credential code",
+    command: npm("check:production-feedback-in-build"),
+    quick: false,
+  },
+  {
+    id: "check:no-capture-in-build",
+    label: "No screenshot capture in the flagged webpack Production build",
+    command: npm("check:no-capture-in-build"),
+    quick: false,
+  },
+  {
+    id: "check:no-e2e-in-build",
+    label: "No e2e code in the flagged webpack Production build",
+    command: npm("check:no-e2e-in-build"),
+    quick: false,
+  },
+  {
+    id: "check:client-bundle",
+    label: "Client bundle scan of the flagged webpack Production build",
+    command: npm("check:client-bundle"),
+    quick: false,
+  },
   // What the Preview deploy scans, made offline with the locked CLI (CI's build job does the same, last: it replaces `.next`).
   {
     id: "build:preview-output",

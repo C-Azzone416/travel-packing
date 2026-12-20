@@ -295,6 +295,39 @@ jobs:
       - name: Scan the webpack client bundle
         run: npm run check:client-bundle
 
+      # What the Production deploy will build once it sets FEEDBACK_PRODUCTION_BUILD=1 (the deploy does not yet): the same build with
+      # that flag. It must contain the feedback feature (positive check) and still no capture, e2e-only module or server-only code in the
+      # browser files. Both bundlers. The unflagged builds above stay: unflagged Production must remain feedback-free.
+      - name: Build with feedback switched on (Turbopack)
+        run: npm run build:production-feedback
+
+      - name: Verify feedback is in the flagged Production build (Turbopack)
+        run: npm run check:production-feedback-in-build
+
+      - name: Verify no screenshot capture is in the flagged Production build (Turbopack)
+        run: npm run check:no-capture-in-build
+
+      - name: Verify the e2e-only sign-in is not in the flagged Production build (Turbopack)
+        run: npm run check:no-e2e-in-build
+
+      - name: Scan the flagged Production client bundle (Turbopack)
+        run: npm run check:client-bundle
+
+      - name: Build with feedback switched on (webpack)
+        run: npm run build:production-feedback:webpack
+
+      - name: Verify feedback is in the flagged Production build (webpack)
+        run: npm run check:production-feedback-in-build
+
+      - name: Verify no screenshot capture is in the flagged Production build (webpack)
+        run: npm run check:no-capture-in-build
+
+      - name: Verify the e2e-only sign-in is not in the flagged Production build (webpack)
+        run: npm run check:no-e2e-in-build
+
+      - name: Scan the flagged Production client bundle (webpack)
+        run: npm run check:client-bundle
+
       # The Preview deploy checks what `vercel build` makes (`.vercel/output` plus the `.next` its server functions point to), and a
       # pull request never reaches the deploy job: the first Preview deploy that carried server-side Framebriar code (#259) failed
       # its own check for exactly that reason. So the same build is made here, offline (a placeholder project, no token, no call to

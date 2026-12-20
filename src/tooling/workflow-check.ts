@@ -916,19 +916,51 @@ export function checkCiWorkflow(workflow: string): string[] {
       "the build job must run check:no-e2e-in-build on the Preview output, after build:preview-output",
     );
   }
-  for (const needle of [
-    "npm run build:production\n",
+  // Every Production build in this job is held to ITS OWN four checks, found between that build's step and the next build's step: one
+  // build's checks (or another bundler's) can never stand in for another's. The unflagged builds must stay feedback-free; the flagged
+  // ones (the deploy will set FEEDBACK_PRODUCTION_BUILD=1) must carry the feature and nothing forbidden. The Preview output goes last
+  // (it replaces `.next`) and has its own checks above.
+  const unflagged = [
     "check:no-e2e-in-build",
     "check:no-capture-in-build",
     "check:no-feedback-in-build",
     "check:client-bundle",
-  ]) {
-    requireStep("build", needle, `the build job is missing ${needle.trim()}`);
+  ];
+  const flagged = [
+    "check:production-feedback-in-build",
+    "check:no-capture-in-build",
+    "check:no-e2e-in-build",
+    "check:client-bundle",
+  ];
+  const BUILD_SECTIONS: readonly (readonly [string, readonly string[]])[] = [
+    ["build:production", unflagged],
+    ["build:webpack", unflagged],
+    ["build:production-feedback", flagged],
+    ["build:production-feedback:webpack", flagged],
+  ];
+  const builds = [...buildJob.matchAll(/^[ \t]*run: npm run (build[\w:-]*)[ \t]*$/gm)].map(
+    (match, index, all) => ({
+      name: match[1],
+      text: buildJob.slice(match.index, all[index + 1]?.index),
+    }),
+  );
+  const expectedOrder = [...BUILD_SECTIONS.map(([name]) => name), "build:preview-output"];
+  if (builds.map((build) => build.name).join(" ") !== expectedOrder.join(" ")) {
+    problems.push(
+      `the build job must run exactly these builds, in order: ${expectedOrder.join(", ")}`,
+    );
   }
-
-  // The Preview-output scan above also names this check, so it must not stand in for the two production-build scans.
-  if ((buildJob.match(/npm run check:no-feedback-in-build\n/g) ?? []).length < 2)
-    problems.push("the build job must run check:no-feedback-in-build after both production builds");
+  for (const [name, checks] of BUILD_SECTIONS) {
+    const section = builds.find((build) => build.name === name);
+    for (const check of checks) {
+      if (
+        !section ||
+        !new RegExp(`^[ \\t]*run: npm run ${check}[ \\t]*$`, "m").test(section.text)
+      ) {
+        problems.push(`the "${name}" build section must run ${check} before the next build`);
+      }
+    }
+  }
 
   // The production builds never carry the e2e flag or hand anything on; the one e2e build does, to both e2e jobs.
   const build = body("build") ?? "";

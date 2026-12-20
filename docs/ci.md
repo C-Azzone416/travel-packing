@@ -51,6 +51,14 @@ which no deployed build contains; any other non-public URL or missing integrity 
 the SDK present are unchanged and still need the reviewed package credential; this change does not touch them. No secret is
 copied into `preview` or `production`.
 
+**Flagged Production builds in CI (feedback stage 2).** Production feedback is dark: the deploy does not set `FEEDBACK_PRODUCTION_BUILD=1`
+yet. The `build` job (SDK present, `reviewed-package-ci`) therefore keeps the unflagged Production builds, which must stay
+feedback-free (`check:no-feedback-in-build`), and also builds Production flagged with both bundlers (`build:production-feedback`,
+`build:production-feedback:webpack`, screenshots off). Each flagged build must contain every Framebriar UI, server-route and SDK-chunk
+marker and no browser credential code (`check:production-feedback-in-build`), and still pass the capture, e2e-only and client-bundle
+scans. They run before the Preview output, which replaces `.next` and stays last. The checker's own tests use synthetic marker text only;
+the proof that a real flagged artifact passes needs the SDK and runs in that job.
+
 ### Activation checklist
 
 1. Independent QA, then security review of the exact head. A successful `develop` push can deploy Preview; keep the
