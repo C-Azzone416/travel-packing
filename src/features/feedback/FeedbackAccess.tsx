@@ -20,7 +20,12 @@ import {
   deleteLegacyDatabases,
   sweepOtherAccounts,
 } from "./account-scope";
-import { feedbackE2eBuild, feedbackRuntimeEnabled, PREVIEW_FEEDBACK_ORIGIN } from "./availability";
+import {
+  feedbackE2eBuild,
+  feedbackEndpointOrigin,
+  feedbackProductionBuild,
+  feedbackRuntimeEnabled,
+} from "./availability";
 import { feedbackBuildSha } from "./build-sha";
 import { registerAccountClosureFeedbackCleanup } from "./account-closure-cleanup";
 import { captureBlocked, type reportContext } from "./capture-policy";
@@ -218,7 +223,7 @@ export const loadOutbox: CreateOutbox = async ({ outboxKey, send, onReceipt }) =
     gameId: FEEDBACK_GAME_ID,
     buildSha: feedbackBuildSha(process.env.NEXT_PUBLIC_BUILD_SHA),
     // Only validated by the SDK (HTTPS, no credentials); `send` below never uses it and no token exists to give.
-    endpoint: `${PREVIEW_FEEDBACK_ORIGIN}${REPORTS_PATH}`,
+    endpoint: `${feedbackEndpointOrigin(feedbackProductionBuild)}${REPORTS_PATH}`,
     getToken: async () => undefined,
     queue: new OfflineQueue(accountScope(outboxKey)),
     send,

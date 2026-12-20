@@ -1,9 +1,11 @@
 import { describe, expect, it } from "vitest";
-import { PREVIEW_ORIGIN } from "@/server/auth/request-origin";
+import { PREVIEW_ORIGIN, PRODUCTION_ORIGIN } from "@/server/auth/request-origin";
 import {
   feedbackRuntimeAllowed,
   LOCAL_FEEDBACK_ORIGIN,
   PREVIEW_FEEDBACK_ORIGIN,
+  PRODUCTION_FEEDBACK_ORIGIN,
+  feedbackEndpointOrigin,
 } from "./availability";
 
 describe("feedbackRuntimeAllowed", () => {
@@ -46,5 +48,43 @@ describe("feedbackRuntimeAllowed", () => {
 
   it("lets the synthetic e2e build run on its isolated test port", () => {
     expect(feedbackRuntimeAllowed("http://localhost:3100", false, false, true)).toBe(true);
+  });
+
+  it("uses the same Production origin as the server and the deployment alias", () => {
+    expect(PRODUCTION_FEEDBACK_ORIGIN).toBe(PRODUCTION_ORIGIN);
+  });
+
+  it("allows only the exact canonical Production origin, and only in a flagged Production build", () => {
+    expect(
+      feedbackRuntimeAllowed(PRODUCTION_FEEDBACK_ORIGIN, false, false, false, true),
+    ).toBe(true);
+    // Unflagged (the default, and everything today): dark even on the canonical address.
+    expect(feedbackRuntimeAllowed(PRODUCTION_FEEDBACK_ORIGIN, false, false, false)).toBe(false);
+    expect(feedbackRuntimeAllowed(PRODUCTION_FEEDBACK_ORIGIN, false, false, false, false)).toBe(
+      false,
+    );
+    for (const origin of [
+      "https://packed-smart-abc123-team.vercel.app",
+      "https://packed-smart.vercel.app.evil.example",
+      "http://packed-smart.vercel.app",
+      "https://packed-smart.vercel.app:8443",
+      "https://travel-packing-preview.vercel.app",
+      LOCAL_FEEDBACK_ORIGIN,
+      null,
+    ]) {
+      expect(feedbackRuntimeAllowed(origin, false, false, false, true)).toBe(false);
+    }
+  });
+
+  it("does not let the Production bit open Preview or local origins, nor the Preview bit open Production", () => {
+    expect(feedbackRuntimeAllowed(PREVIEW_FEEDBACK_ORIGIN, false, false, false, true)).toBe(false);
+    expect(feedbackRuntimeAllowed(PRODUCTION_FEEDBACK_ORIGIN, false, true, false, false)).toBe(
+      false,
+    );
+  });
+
+  it("hands the SDK an https endpoint on the build's own approved origin", () => {
+    expect(feedbackEndpointOrigin(true)).toBe(PRODUCTION_FEEDBACK_ORIGIN);
+    expect(feedbackEndpointOrigin(false)).toBe(PREVIEW_FEEDBACK_ORIGIN);
   });
 });

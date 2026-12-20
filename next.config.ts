@@ -1,6 +1,7 @@
 import { resolve } from "node:path";
 import type { NextConfig } from "next";
 import { securityHeaders } from "./src/security/headers";
+import { productionFeedbackRequested } from "./src/tooling/feedback-production";
 import { screenshotsEnabled } from "./src/tooling/feedback-screenshots";
 
 // Test-only modules are compiled in ONLY when the build sets NEXT_PUBLIC_E2E_BUILD=1 (Playwright's webServer does; no
@@ -11,9 +12,12 @@ const e2eBuild = process.env.NEXT_PUBLIC_E2E_BUILD === "1";
 const previewBuild = process.env.VERCEL_ENV === "preview";
 const productionBuild = process.env.VERCEL_ENV === "production";
 // Preview deliberately omits feedback (the anonymous, SDK-free public install, #625): it is stubbed exactly like Production.
-// Production feedback is a separate design; until then only exact local development and synthetic e2e builds carry it.
+// Production feedback is dark unless the build process itself sets FEEDBACK_PRODUCTION_BUILD=1 (nothing does yet; see
+// src/tooling/feedback-production.ts). Screenshot capture is a separate switch and stays off in every Production build.
+const productionFeedback = productionFeedbackRequested();
 const feedbackBuild =
-  !previewBuild && !productionBuild && (process.env.NODE_ENV === "development" || e2eBuild);
+  productionFeedback ||
+  (!previewBuild && !productionBuild && (process.env.NODE_ENV === "development" || e2eBuild));
 
 export const E2E_ONLY_MODULES: readonly { specifier: string; stub: string }[] = [
   // The fake sign-in (#9).
@@ -115,16 +119,23 @@ const nextConfig: NextConfig = {
   // 7 to 40 hex characters and the app turns anything else into null.
   env: {
     NEXT_PUBLIC_BUILD_SHA: process.env.VERCEL_GIT_COMMIT_SHA ?? process.env.GITHUB_SHA ?? "",
-    // Public build-mode bit, fixed here rather than trusted from a deployment setting. No deployed build carries feedback
+    // Public build-mode bit, fixed here rather than trusted from a deployment setting. No Preview build carries feedback
     // any more, so it is always "0": even a stray stable-Preview-origin check in availability.ts cannot enable the controller.
     NEXT_PUBLIC_FEEDBACK_PREVIEW_BUILD: "0",
+    // "1" only for a flagged Production build (FEEDBACK_PRODUCTION_BUILD); the server routes and the browser both read it
+    // together with the exact Production origin.
+    NEXT_PUBLIC_FEEDBACK_PRODUCTION_BUILD: productionFeedback ? "1" : "0",
   },
   // Security headers on every route (#22). `next dev` is the only development run; builds are production.
   async headers() {
     return [
       {
         source: "/:path*",
-        headers: securityHeaders(process.env.NODE_ENV === "development", feedbackBuild),
+        // The browser sends reports only to this app's own route; the Azure origin stays out of a Production policy.
+        headers: securityHeaders(
+          process.env.NODE_ENV === "development",
+          feedbackBuild && !productionFeedback,
+        ),
       },
     ];
   },
