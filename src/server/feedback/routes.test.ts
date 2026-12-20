@@ -154,8 +154,10 @@ describe("the build gate", () => {
     [{ VERCEL_ENV: "production", [FLAG]: "0" }, false],
     [{ VERCEL_ENV: "production", [FLAG]: "true" }, false],
     [{ VERCEL_ENV: "production", [FLAG]: "1" }, true],
-    [{ VERCEL_ENV: "preview", [FLAG]: "1" }, true],
     [{ [FLAG]: "1" }, false],
+    [{ VERCEL_ENV: "preview", [FLAG]: "1" }, false],
+    [{ NODE_ENV: "development", [FLAG]: "1" }, false],
+    [{ NEXT_PUBLIC_E2E_BUILD: "1", [FLAG]: "1" }, false],
     [{ VERCEL_ENV: "production", NEXT_PUBLIC_E2E_BUILD: "1", NODE_ENV: "development" }, false],
     [{ NODE_ENV: "production" }, false],
     [{}, false],
@@ -196,6 +198,13 @@ describe("the build gate", () => {
     expect(trustedOrigins(request, { VERCEL_ENV: "production" })).toEqual([]);
     expect(trustedOrigins(request, { VERCEL_ENV: "production", [FLAG]: "0" })).toEqual([]);
     expect(trustedOrigins(request, { [FLAG]: "1" })).toEqual([]);
+    // A Production-baked bundle run as Preview, local or e2e trusts nothing.
+    for (const env of [
+      { VERCEL_ENV: "preview", [FLAG]: "1" },
+      { NODE_ENV: "development", [FLAG]: "1" },
+      { NEXT_PUBLIC_E2E_BUILD: "1", [FLAG]: "1" },
+    ])
+      expect(trustedOrigins(request, env)).toEqual([]);
   });
 });
 

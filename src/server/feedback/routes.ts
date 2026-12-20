@@ -68,6 +68,10 @@ const STATUS: Record<ErrorCode, number> = {
  * the client's build gate: flagged Production, stable Preview, local development and the synthetic e2e build.
  */
 export function feedbackServerEnabled(env: Env = runtimeEnv()): boolean {
+  // A bundle baked for Production that is running anywhere else (a manual misdeployment to Preview, a local or e2e run, an unset
+  // VERCEL_ENV) is dark: the baked bit means "this is the Production build", and only Production's runtime may honour it.
+  if (env.NEXT_PUBLIC_FEEDBACK_PRODUCTION_BUILD === "1" && env.VERCEL_ENV !== "production")
+    return false;
   if (env.VERCEL_ENV === "production") return env.NEXT_PUBLIC_FEEDBACK_PRODUCTION_BUILD === "1";
   return (
     env.VERCEL_ENV === "preview" ||
@@ -78,6 +82,8 @@ export function feedbackServerEnabled(env: Env = runtimeEnv()): boolean {
 
 /** The origins a POST may come from. A different Preview deployment URL is not one of them. */
 export function trustedOrigins(request: Request, env: Env = runtimeEnv()): string[] {
+  if (env.NEXT_PUBLIC_FEEDBACK_PRODUCTION_BUILD === "1" && env.VERCEL_ENV !== "production")
+    return [];
   if (env.VERCEL_ENV === "preview") return [PREVIEW_ORIGIN];
   // A generated Production deployment URL is not the public address, so it is not trusted either.
   if (env.VERCEL_ENV === "production")

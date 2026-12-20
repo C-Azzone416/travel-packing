@@ -48,6 +48,22 @@ describe("the baked Production flag survives a runtime that does not carry it", 
     expect(routes.feedbackServerEnabled()).toBe(false);
   });
 
+  it("a Production-baked bundle is dark under any other runtime (misdeployed Preview, local, e2e, VERCEL_ENV unset)", async () => {
+    for (const runtime of [
+      { VERCEL_ENV: "preview" },
+      { VERCEL_ENV: "preview", NODE_ENV: "development" },
+      { NODE_ENV: "development" },
+      { NEXT_PUBLIC_E2E_BUILD: "1" },
+      { VERCEL_ENV: "preview", NEXT_PUBLIC_E2E_BUILD: "1" },
+      { VERCEL_ENV: "" },
+      {},
+    ]) {
+      const routes = await loadBaked("1", runtime);
+      expect(routes.feedbackServerEnabled(), JSON.stringify(runtime)).toBe(false);
+      expect(routes.trustedOrigins(request), JSON.stringify(runtime)).toEqual([]);
+    }
+  });
+
   it("stays dark for every other target even when baked 1", async () => {
     for (const runtime of [{}, { VERCEL_ENV: "development" }, { NODE_ENV: "production" }]) {
       const routes = await loadBaked("1", runtime);
