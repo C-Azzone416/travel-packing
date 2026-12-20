@@ -8,8 +8,9 @@ Responsive, same-origin Next.js (App Router, TypeScript strict) app. See
 
 Node 22 LTS (`.nvmrc`), npm.
 
-The private feedback SDK `@masra91/framebriar` is temporarily vendored as its exact `0.4.1` npm archive, so `npm ci` needs
-no package-registry token. See [docs/framebriar.md](docs/framebriar.md) for provenance and the update procedure.
+The private feedback SDK `@masra91/framebriar` is pinned to exact `0.4.1` from its private GitHub Package, so `npm ci` needs a
+read-only package credential (CI supplies one; fork pull requests get none and fail at install). Package access, the Production
+feedback boundary and the update procedure are in [docs/framebriar.md](docs/framebriar.md).
 
 ## Commands
 

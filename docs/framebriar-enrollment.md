@@ -26,11 +26,12 @@ generation: opaque, per account, never reused, and carrying no owner id or email
 
 ## The key ring: `FRAMEBRIAR_CREDENTIAL_KEYS`
 
-> **Dormant while Preview omits feedback (option C, #625).** No deployed build contains the enrollment routes, so this secret is
-> currently unused by Preview. The deploy still passes it through as an optional secret (unchanged here); removing that injection
-> belongs to the separate Production feedback design. Nothing below needs doing until then.
+> **Preview omits feedback (option C, #625); Production carries it only in a build flagged `FEEDBACK_PRODUCTION_BUILD=1`.** No
+> Preview build contains the enrollment routes, so the Preview ring is unused (optional, kept until a separate cleanup). A flagged
+> Production runtime reads `process.env.FRAMEBRIAR_CREDENTIAL_KEYS` (`src/server/feedback/enrollment-service.ts`). Production feedback
+> is dark until the deploy workflow sets the flag.
 
-A **Preview-only** secret. Format (JSON, one line):
+A secret per environment, never shared between them. Format (JSON, one line):
 
 ```json
 { "current": "k1", "keys": { "k1": "<base64 of 32 random bytes>" } }
@@ -44,17 +45,23 @@ Every version in `keys` can open a row; only `current` seals. Up to 8 versions, 
 printf '{"current":"k1","keys":{"k1":"%s"}}' "$(openssl rand -base64 32)"
 ```
 
-**Where Caroline puts it** (the same value in both, as with the other secrets):
+**Where Caroline puts it** (the same value in both places of each environment, as with the other secrets; Production gets its OWN
+newly generated ring, never a copy of Preview's):
 
-1. Vercel project, environment **Preview** only, name `FRAMEBRIAR_CREDENTIAL_KEYS`, as a Secret.
-2. GitHub **environment `preview`**, secret `FRAMEBRIAR_CREDENTIAL_KEYS`. The deploy step "Inject deployment secrets" writes it into the
-   pulled env file (`vercel pull` cannot read a Vercel Secret), because the build bakes the function environment from that file.
+1. Preview (retained for now): Vercel project, environment **Preview** only, name `FRAMEBRIAR_CREDENTIAL_KEYS`, as a Secret; and GitHub
+   **environment `preview`**, secret `FRAMEBRIAR_CREDENTIAL_KEYS`. Optional: Preview deploys carry no feedback, and a missing ring never
+   fails a Preview deploy.
+2. Production (required for a Production deploy): Vercel project, environment **Production** only, name `FRAMEBRIAR_CREDENTIAL_KEYS`, as a
+   Secret (this is what the running function reads, as with `DATABASE_URL`); and GitHub **environment `production`**, secret
+   `FRAMEBRIAR_CREDENTIAL_KEYS`. The deploy step "Inject deployment secrets" writes the GitHub value into the pulled env file
+   (`vercel pull` cannot read a Vercel Secret), because the build bakes the function environment from that file, and it **stops the
+   Production run before anything is built** if the ring is missing or invalid (`scripts/inject-deploy-secrets.ts`, then
+   `scripts/check-deploy-env.ts`). The repository cannot prove from here that the Vercel copy exists (a Vercel Secret is write-only);
+   the owner puts both, and the first Production enrollment check after release is what shows the runtime has it (status is
+   `unavailable` rather than `not_connected` when it does not).
 
-Never set it in Production or in the `production` GitHub environment; the injection script never writes it for a production run even
-if it is present.
-
-**Until it exists, or if it is invalid, the deploy still succeeds.** The injection step leaves the variable out, the routes answer
-`status: "unavailable"`, and feedback shows as unavailable on Preview. Nothing else in the app changes. The deploy log says which
+**Preview only: until it exists, or if it is invalid, the deploy still succeeds.** The injection step leaves the variable out, the routes
+answer `status: "unavailable"`. Nothing else in the app changes. (Production does not go on without it, see above.) The deploy log says which
 case it was (`FRAMEBRIAR_CREDENTIAL_KEYS injected | omitted | invalid`), never the value.
 
 **Rotate:**
@@ -127,3 +134,20 @@ Synthetic only: `src/server/feedback/__fixtures__/fake-service.ts` stands in for
 two devices, cleared-browser recovery, account generation non-reuse, expiry/revoked/disabled/quota/unavailable, failed-redemption
 recovery with the same attempt id, concurrent refresh, key rotation and loss, the proxy's body/type/size/SSRF/origin rejections, the
 deletion seam's partial failures, and that no secret, email or owner id appears in a response, a log line or the database row.
+
+## Production rollout and rollback (data note)
+
+Once a Production enrollment exists, its row and key ring are data that outlive any one build.
+
+- **Rolling back to an older, feedback-free build hides Settings' Disconnect**, while the account-closure gate still keeps the
+  enrollment rows blocked (the same precondition as Preview). The rows are not deleted and nothing deletes them silently.
+- **Keep the key ring and the rows.** Do not remove `FRAMEBRIAR_CREDENTIAL_KEYS` or rotate it away from versions still in use.
+- **Planned rollback:** first land a reviewed rollback that can still clean up, or have the owner disconnect or revoke the enrollment,
+  before moving to a feedback-free build.
+- **Emergency rollback:** it may be done at once, and the runbook must say plainly that Disconnect is unavailable and the enrollment
+  stays held until a build with feedback returns or the owner revokes it with the service.
+- **After a receipt test:** clean up the temporary invitation and enrollment through the existing Settings Disconnect, or through the
+  owner (Bagel) with the service. This note adds no approval hold and needs no database access.
+
+Production feedback is not shown to work by this documentation or its unit tests: that needs the real SDK, the running runtime and an
+actual receipt.

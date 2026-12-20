@@ -1,9 +1,9 @@
 # Framebriar: package access and the fake service (#127, #130)
 
 Exact local development (`http://localhost:8080`) and the synthetic e2e build can send feedback to the shared Framebriar service
-through its browser SDK, `@masra91/framebriar`. **No deployed build contains it**: Preview deliberately omits feedback UI, routes
-and SDK so it installs anonymously and SDK-free (#625), and Production contains none either until a separate Production feedback
-design lands. The SDK is private, and this repository
+through its browser SDK, `@masra91/framebriar`. **Preview contains none of it**: it deliberately omits feedback UI, routes
+and SDK so it installs anonymously and SDK-free (#625). **Production** contains feedback only in a build flagged
+`FEEDBACK_PRODUCTION_BUILD=1` (dark until the deploy workflow sets it), as **notes only, with no screenshot capture**. The SDK is private, and this repository
 consumes Mason's maintained `0.4.1` GitHub Package directly. It does not copy the package archive, Framebriar service, owner
 admin tooling, infrastructure, credentials, invitations or backend configuration into the repository. We consume the SDK and
 never change the service here. The contract remains the private source repository's `docs/general-feedback-v2.md` and
@@ -170,3 +170,24 @@ URL is refused), and lifts the per-account redemption limit, because the run con
 `E2E_PORT + 300`. `next.config.ts` resolves the module to `e2e-upstream.disabled.ts` (which returns nothing) in every other build,
 and `npm run check:no-e2e-in-build` fails a build that contains its marker `e2e-framebriar-upstream`. The browser needs no routing
 any more, so `routeFramebriar` is not used by the feedback specs.
+
+## Production feedback: secrets, smoke and what is still separate
+
+Three credentials stay separate and none is ever in the repository or in chat:
+
+- **CI package credential** (read-only, `npm ci --ignore-scripts` only, GitHub): installs `@masra91/framebriar`.
+- **Production package credential** (a separate PAT, GitHub only): installs the package for the Production job; never a Vercel value.
+- **`FRAMEBRIAR_CREDENTIAL_KEYS`**: the Production runtime key ring. The SAME newly generated Production ring goes in BOTH the GitHub
+  `production` environment secret and the Vercel Production Sensitive Secret, as in
+  [framebriar-enrollment.md](framebriar-enrollment.md). Preview keeps its own optional, separate ring.
+
+After the alias is proven to serve this run's deployment, the workflow may run the read-only runtime smoke
+`npx tsx scripts/smoke-production-feedback.ts https://packed-smart.vercel.app`: one anonymous `GET /api/feedback/enrollment`
+on the canonical origin that must answer the app's own `401` with exactly `{"v":1,"error":"UNAUTHENTICATED"}`. It fails on Vercel
+Authentication's 401 HTML, the dark `404` stub, a redirect, a `200`, other JSON, a cookie, a timeout or a network error; it
+sends no cookie or credential, retries nothing and reaches no upstream service. It proves the route is mounted and refuses
+anonymous callers. It does **not** prove feedback works.
+
+Still separate and mandatory: the owner-only invitation and game check by Caroline and Bagel, and the actual post-deploy report
+plus acknowledgement receipt. An iPhone check after deploy is not a gate. The full SDK and browser end-to-end proof is deferred, not
+replaced by the unit tests here.

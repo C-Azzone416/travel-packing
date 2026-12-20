@@ -1,8 +1,10 @@
 # Feedback to the developer (#127)
 
 At the exact local origin `http://localhost:8080`, people who have an invitation can send the developer a note and optional
-screenshot from inside the app. Every deployed build (the stable Preview, arbitrary Vercel deployment URLs and Production)
-contains no feedback feature: Preview omits it on purpose, and Production feedback is a separate design. This page explains what is captured,
+screenshot from inside the app. The stable Preview and arbitrary Vercel deployment URLs
+contain no feedback feature, on purpose. Production contains it only in a build flagged `FEEDBACK_PRODUCTION_BUILD=1` (dark until
+the deploy workflow sets that flag), for the owner and an invited person at `https://packed-smart.vercel.app` only, as **notes
+only: no screenshot is captured or sent** (the screenshot rows below apply to local/test builds). This page explains what is captured,
 what never is and how to check it. Developer setup (package access, build gates and the fake service used in tests) is in
 [framebriar.md](framebriar.md).
 
