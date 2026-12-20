@@ -176,7 +176,10 @@ any more, so `routeFramebriar` is not used by the feedback specs.
 Three credentials stay separate and none is ever in the repository or in chat:
 
 - **CI package credential** (read-only, `npm ci --ignore-scripts` only, GitHub): installs `@masra91/framebriar`.
-- **Production package credential** (a separate PAT, GitHub only): installs the package for the Production job; never a Vercel value.
+- **Production package credential** (a separate PAT, GitHub `production` environment only, never a Vercel value): installs the package
+  for the Production job. Its scope is `read:packages`, which covers every package the owner can read, so use a dedicated token with a
+  short expiry and no repository scope. It is passed in the environment of the install step only; later steps are not passed it, but the
+  job runner's memory stays inside the trusted, pinned and reviewed code boundary. Creating it needs no new machine account or access.
 - **`FRAMEBRIAR_CREDENTIAL_KEYS`**: the Production runtime key ring. The SAME newly generated Production ring goes in BOTH the GitHub
   `production` environment secret and the Vercel Production Sensitive Secret, as in
   [framebriar-enrollment.md](framebriar-enrollment.md). Preview keeps its own optional, separate ring.

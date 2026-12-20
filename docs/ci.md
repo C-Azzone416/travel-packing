@@ -42,13 +42,16 @@ out from protected `develop`, not from the PR, but a PR that edits `ci.yml` can 
 chain stays the trust boundary. Because the merge tree must equal the head tree, a release version bump must land on `develop`
 and pass there first; then refresh the release branch to that validated tree. This does **not** fix deploy credentials (below).
 
-**Deploy installs (stage 3a).** `deploy-vercel.yml` holds no package credential and no npm cache. **Preview and Production** install anonymously
+**Deploy installs (stage 3a).** `deploy-vercel.yml` restores no npm cache. **Production** builds with feedback, so one install step
+receives the read-only `PRODUCTION_PACKAGE_READ` secret (a `read:packages` token covers every package the owner can read: use a dedicated,
+short-lived token with no repository scope); only that step is passed it, and the runner's memory stays inside the trusted, pinned, reviewed
+code boundary. **Preview** holds none and installs anonymously
 from the public registry through `scripts/public-install.mjs`: it derives manifests without the one private dependency (the SDK,
 which no deployed build contains; any other non-public URL or missing integrity hash is rejected), hides `.npmrc` only for
 `npm ci --ignore-scripts` with no credential in the environment, then always restores the exact original bytes and proves
 `git diff` is clean and `node_modules/@masra91` absent before anything builds. Preview omits feedback
 (next.config.ts stubs it exactly like Production), so its deploy no longer fails closed at install. The CI jobs that build with
-the SDK present are unchanged and still need the reviewed package credential; this change does not touch them. No secret is
+the SDK present are unchanged and still need the reviewed package credential; this change does not touch them. No CI secret is
 copied into `preview` or `production`.
 
 **Flagged Production builds in CI (feedback stage 2).** Production feedback is dark: the deploy does not set `FEEDBACK_PRODUCTION_BUILD=1`

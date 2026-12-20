@@ -84,15 +84,16 @@ jobs:
 
       # Production builds WITH feedback, so it needs the private SDK at build. This is the ONLY step in the workflow that holds a package
       # credential: a read-only secret of the `production` environment (main only, manual dispatch with the typed SHA), step-scoped to
-      # `npm ci --ignore-scripts` so no dependency lifecycle script, build, Vercel or later step ever sees it. npm ci checks every
-      # installed byte against the lockfile integrity. Never an artifact, cache or output handed to another job.
+      # `npm ci --ignore-scripts`: only that install step receives it in its environment, and later steps are not passed it. The job
+      # runner's memory remains inside the trusted, pinned and reviewed code boundary. npm ci checks every installed byte against the
+      # lockfile integrity. Never an artifact, cache or output handed to another job.
       - name: Install with the Production package credential (this step only)
         if: env.TARGET == 'production'
         env:
           NODE_AUTH_TOKEN: ${{ secrets.PRODUCTION_PACKAGE_READ }}
         run: npm ci --ignore-scripts
 
-      # Without the credential: the install changed nothing in git, the pinned SDK (and nothing else private) is there, and no package
+      # Without the credential: the install changed nothing in git, the pinned SDK is there (this proves only that SDK, not every private entry), and no package
       # credential variable is left in the environment.
       - name: Prove the Production install (no credential left, manifests unchanged)
         if: env.TARGET == 'production'

@@ -69,13 +69,14 @@ reviewed credential-isolation design; otherwise it will fail closed because depe
 The Vercel CLI is installed from its own lockfile, `tools/vercel-cli` (the exact version, every transitive and its integrity hash; `npm ci --prefix tools/vercel-cli --ignore-scripts`, then on the PATH; never a global install or `npx`), and `VERCEL_CLI_VERSION` in the workflow must equal the locked version: see [tools/vercel-cli/README.md](../tools/vercel-cli/README.md) for how to upgrade it. `@neondatabase/auth` is pinned to an exact
 version in `package.json`. Bump either in a PR.
 
-The deploy workflow holds no package credential and restores no npm cache. **Production** installs anonymously with
-`node scripts/public-install.mjs`: manifests derived without the private Framebriar SDK (Production's build stubs every feedback
+The deploy workflow restores no npm cache. **Preview** holds no package credential. **Production** builds with feedback, so exactly one
+step ("Install with the Production package credential") receives the read-only `PRODUCTION_PACKAGE_READ` secret of the `production`
+environment, in its own environment only (see [framebriar.md](framebriar.md)). **Preview** installs anonymously with
+`node scripts/public-install.mjs`: manifests derived without the private Framebriar SDK (Preview's build stubs every feedback
 module) feed `npm ci --ignore-scripts` from the public registry only; `.npmrc` is hidden just for that install, and the exact
 original `package.json`, `package-lock.json` and `.npmrc` are restored byte for byte even if npm fails, then `git diff` must be
 clean and `node_modules/@masra91` absent. A separate credential-free step runs the pinned `esbuild` and `unrs-resolver` lifecycle
-scripts. **Preview and Production both use it** (neither build contains the SDK, #625), so the deploy needs no package credential for
-either target (see [CI](ci.md#package-access-during-455-containment)). `vercel build` skips dependency installation, and the production-capable
+scripts. **Only Preview uses it** (its build does not contain the SDK, #625), so Preview needs no package credential (see [CI](ci.md#package-access-during-455-containment)). `vercel build` skips dependency installation, and the production-capable
 `VERCEL_TOKEN` is not exposed to install or build.
 
 ## Things to know
