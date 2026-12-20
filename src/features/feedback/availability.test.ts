@@ -55,9 +55,9 @@ describe("feedbackRuntimeAllowed", () => {
   });
 
   it("allows only the exact canonical Production origin, and only in a flagged Production build", () => {
-    expect(
-      feedbackRuntimeAllowed(PRODUCTION_FEEDBACK_ORIGIN, false, false, false, true),
-    ).toBe(true);
+    expect(feedbackRuntimeAllowed(PRODUCTION_FEEDBACK_ORIGIN, false, false, false, true)).toBe(
+      true,
+    );
     // Unflagged (the default, and everything today): dark even on the canonical address.
     expect(feedbackRuntimeAllowed(PRODUCTION_FEEDBACK_ORIGIN, false, false, false)).toBe(false);
     expect(feedbackRuntimeAllowed(PRODUCTION_FEEDBACK_ORIGIN, false, false, false, false)).toBe(

@@ -13,7 +13,7 @@ afterEach(() => {
 });
 
 /** Loads routes.ts as a bundle would: the variable exists while the module is evaluated (baked), then is gone at "runtime". */
-async function loadBaked(baked: string | undefined, runtime: Record<string, string>) {
+async function loadBaked(baked: string | undefined, runtime: Record<string, string | undefined>) {
   vi.resetModules();
   vi.stubEnv("VERCEL_ENV", "");
   vi.stubEnv("NODE_ENV", "production");
@@ -23,7 +23,8 @@ async function loadBaked(baked: string | undefined, runtime: Record<string, stri
   const routes = await import("./routes");
   // Runtime: the flag is not in the function's environment (Vercel never sets it), only VERCEL_ENV and friends are.
   vi.stubEnv(FLAG, "");
-  for (const [name, value] of Object.entries(runtime)) vi.stubEnv(name, value);
+  for (const [name, value] of Object.entries(runtime))
+    if (value !== undefined) vi.stubEnv(name, value);
   return routes;
 }
 
