@@ -49,6 +49,12 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
+      # The gate runs TypeScript directly (--experimental-strip-types, Node 22.6+), so it uses the pinned Node, not the image's.
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .nvmrc
+          package-manager-cache: false
+
       - name: Release gate (which target may this run deploy?)
         id: gate
         env:
@@ -76,19 +82,12 @@ jobs:
           node-version-file: .nvmrc
           package-manager-cache: false
 
-      # #455 stage 3a. No package credential reaches this job. Production never needs the private SDK (next.config.ts stubs every
-      # feedback module), so it installs anonymously from the public registry with manifests derived without the SDK; the helper then
-      # restores the exact source manifests and proves it (git diff, SDK absent) before anything builds. Preview needs the SDK and has
-      # no credential of its own, so it fails closed here.
-      - name: Install without package credential (production)
-        if: env.TARGET == 'production'
+      # #455 stage 3a. No package credential reaches this job. Preview and Production install the same way: anonymously from the
+      # public registry (the browser feedback SDK is vendored source in vendor/framebriar, not a package). The helper checks the
+      # manifests name nothing private, then restores the exact source manifests and proves it (git diff, no @masra91) before
+      # anything builds.
+      - name: Install without package credential
         run: node scripts/public-install.mjs
-
-      - name: Preview needs the private SDK (fail closed)
-        if: env.TARGET == 'preview'
-        run: |
-          echo "::error::Preview needs the private Framebriar SDK, and this environment holds no package credential. Nothing was installed or deployed."
-          exit 1
 
       # Dependency lifecycle scripts are untrusted install-time code. Run them only after the step-scoped package
       # credential is gone. The repo's own prepare script installs its local git hooks and is harmless on the runner.

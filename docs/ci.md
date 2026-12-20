@@ -18,11 +18,12 @@ The six root install job definitions (`mode`, `checks`, `unit`, `build`, `e2e-bu
 `develop` or `main` and only when `github.ref_protected` is true (an extra fail-closed flag on every one of them, not
 branch isolation or proof of strong review rules: the rulesets may mark every branch protected. The boundary is the exact
 `develop`/`main` ref guards plus the environment's branch policy; an unprotected ref skips them and `ci` fails). Each runs in the GitHub environment `reviewed-package-ci` with `deployment: false` (no deployment
-object). The environment allows only `develop` and `main`, has no admin bypass and holds the one package credential as
-the encrypted secret `REVIEWED_PACKAGE_READ`: a classic `read:packages` token created by the package owner, never a
-repository, organization or Dependabot secret, and never present in a pull request job, cache or artifact. It reaches
-only `npm ci --ignore-scripts` (setup-node caching disabled); the selected lifecycle scripts run later without it.
-The environment has no human approval step. Containment before a protected merge is the agent chain: author, fresh
+object). The environment allows only `develop` and `main` and has no admin bypass. **No job reads a package credential any
+more**: every install is the anonymous public `npm ci --ignore-scripts` (setup-node caching disabled), because the browser SDK is
+vendored source, not a package. The checker rejects `REVIEWED_PACKAGE_READ`, `NODE_AUTH_TOKEN` and any `secrets.` other than
+`GITHUB_TOKEN` in `ci.yml`. The environment binding is kept on purpose as a harmless extra boundary (it still limits these jobs
+to `develop`/`main` and gives them no deployment object), and removing it, or the old secret in the repository settings, is an owner
+settings change this repo does not make. The environment has no human approval step. Containment before a protected merge is the agent chain: author, fresh
 independent PR review, then security review of the exact head. The checker's rules detect drift in this workflow. **They
 cannot restrict an edited workflow on `develop` or `main`**, so review every change that touches a workflow, a manifest
 or the environment name as a credential change.
@@ -42,14 +43,22 @@ out from protected `develop`, not from the PR, but a PR that edits `ci.yml` can 
 chain stays the trust boundary. Because the merge tree must equal the head tree, a release version bump must land on `develop`
 and pass there first; then refresh the release branch to that validated tree. This does **not** fix deploy credentials (below).
 
-**Deploy installs (stage 3a).** `deploy-vercel.yml` holds no package credential and no npm cache. **Production** installs anonymously
-from the public registry through `scripts/public-install.mjs`: it derives manifests without the one private dependency (the SDK,
-which Production never builds in; any other non-public URL or missing integrity hash is rejected), hides `.npmrc` only for
-`npm ci --ignore-scripts` with no credential in the environment, then always restores the exact original bytes and proves
-`git diff` is clean and `node_modules/@masra91` absent before anything builds. **Preview needs the SDK**, has no credential, and
-fails closed at its install step: a Preview deploy after a green develop push still turns that run red, so the bridge cannot pass
-that tree. That is deliberate and awaiting an owner choice (Preview credential route and separation from the CI run); no secret
-is copied into `preview` or `production`.
+**Deploy installs (stage 3a).** `deploy-vercel.yml` holds no package credential and no npm cache. **Preview and Production** both
+install anonymously from the public registry through `scripts/public-install.mjs` in one unconditional step the checker pins
+exactly: it rejects any `@masra91` dependency, override or lock entry, any non-public URL and any missing integrity hash, hides
+`.npmrc` only for `npm ci --ignore-scripts` with no credential in the environment, then always restores the exact original bytes and
+proves `git diff` is clean and `node_modules/@masra91` absent before anything builds. Preview keeps its real feedback; the
+Production negative scans are unchanged. No secret is copied into `preview` or `production`.
+
+### Node version
+
+`.nvmrc` is the single Node source: an exact release (`22.23.4`) that every `actions/setup-node` step reads through
+`node-version-file` (the checkers and `src/tooling/node-version.test.ts` reject a loose version). `package.json` and the lock root
+say `engines.node: ">=22.23.4 <23"`, the floor of the 22 line of the vendored SDK's engines (`^22.23.4 || ^24.22.1 || ^26.12.1`).
+Each job's Node: `mode`, `bridge`, `checks`, `unit`, `build`, `e2e-build`, `e2e` and the deploy `gate` and `deploy` jobs run the
+`.nvmrc` release; `scan` and `ci` run no repo Node (gitleaks and actionlint only). The JavaScript actions run their own embedded
+runtime (`node24` for checkout, setup-node, cache, upload/download-artifact; `node20` for gitleaks-action), unrelated to `.nvmrc`.
+Whether a hosted runner actually offers that exact release is not proven by these files; it is verified on the first hosted run.
 
 ### Activation checklist
 
@@ -58,10 +67,9 @@ is copied into `preview` or `production`.
 2. The owner confirms the environment (branches `develop`/`main`, no admin bypass, no PR-job access) by metadata only,
    inventories secret names without values, and the issuer confirms old credential revocation, grants and expiry.
    Do not assume a package grant to this public repository excludes forks. Do not add a Dependabot secret.
-3. Staging is not activation. Once the exact `main`/`develop` environment policy is verified (it is, and the secret
-   count is still 0), the package owner may stage the new token in `reviewed-package-ci` as `REVIEWED_PACKAGE_READ`
-   while fresh reviews finish. No protected merge of the new consumer happens until QA and security pass. No agent
-   handles the value. If an assumption fails, remove the secret and revoke the token.
+3. No package token is staged or needed: the installs are anonymous. Do not add `REVIEWED_PACKAGE_READ` or any package
+   secret to an environment; if one exists, the owner may remove it and revoke the token (a settings change this repo
+   does not make).
 4. [`tools/reviewed-ci`](../tools/reviewed-ci/README.md) is a deferred, inactive design for a human-approved workflow.
    It is not part of this path. See [#455](https://github.com/C-Azzone416/travel-packing/issues/455).
 

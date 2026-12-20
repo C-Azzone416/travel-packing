@@ -6,7 +6,7 @@ Responsive, same-origin Next.js (App Router, TypeScript strict) app. See
 
 ## Requirements
 
-Node 22 LTS (`.nvmrc`), npm.
+Node 22 LTS, exactly the release in `.nvmrc` (22.23.4 or newer 22; older releases are below the vendored SDK's floor), npm.
 
 The Preview feedback SDK is MIT-licensed `masra91/framebriar` source vendored verbatim in `vendor/framebriar` (7 runtime files), so `npm ci`
 needs no package-registry token. Provenance, licence and the update procedure: [docs/framebriar.md](docs/framebriar.md).

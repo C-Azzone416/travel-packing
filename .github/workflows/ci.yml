@@ -1,10 +1,10 @@
 name: CI
 
 # #455 containment. Every PR runs only credential-free scans and a red required ci gate.
-# Private installs run only on develop/main pushes, in the `reviewed-package-ci` environment (branches develop and main only,
-# deployment:false: no deployment object). The package credential is that environment's REVIEWED_PACKAGE_READ secret, never a
-# repository, organization or Dependabot secret. This YAML cannot restrict an edited workflow on those branches: the agent
-# author, fresh PR review and security review before each protected merge are that gate (docs/ci.md).
+# Installs run only on develop/main pushes, in the `reviewed-package-ci` environment (branches develop and main only,
+# deployment:false: no deployment object). Every install is anonymous from the public registry: no package credential is read
+# anywhere. The environment binding stays as a harmless branch boundary (docs/ci.md). This YAML cannot restrict an edited
+# workflow on those branches: the agent author, fresh PR review and security review before each protected merge are that gate.
 on:
   pull_request:
     branches:
@@ -49,8 +49,6 @@ jobs:
           package-manager-cache: false
 
       - name: Install
-        env:
-          NODE_AUTH_TOKEN: ${{ secrets.REVIEWED_PACKAGE_READ }}
         run: npm ci --ignore-scripts
 
       - name: Run install scripts without package credential
@@ -145,8 +143,6 @@ jobs:
           package-manager-cache: false
 
       - name: Install
-        env:
-          NODE_AUTH_TOKEN: ${{ secrets.REVIEWED_PACKAGE_READ }}
         run: npm ci --ignore-scripts
 
       - name: Run install scripts without package credential
@@ -194,8 +190,6 @@ jobs:
           package-manager-cache: false
 
       - name: Install
-        env:
-          NODE_AUTH_TOKEN: ${{ secrets.REVIEWED_PACKAGE_READ }}
         run: npm ci --ignore-scripts
 
       - name: Run install scripts without package credential
@@ -251,8 +245,6 @@ jobs:
           package-manager-cache: false
 
       - name: Install
-        env:
-          NODE_AUTH_TOKEN: ${{ secrets.REVIEWED_PACKAGE_READ }}
         run: npm ci --ignore-scripts
 
       - name: Run install scripts without package credential
@@ -333,8 +325,6 @@ jobs:
           package-manager-cache: false
 
       - name: Install
-        env:
-          NODE_AUTH_TOKEN: ${{ secrets.REVIEWED_PACKAGE_READ }}
         run: npm ci --ignore-scripts
 
       - name: Run install scripts without package credential
@@ -385,8 +375,6 @@ jobs:
           package-manager-cache: false
 
       - name: Install
-        env:
-          NODE_AUTH_TOKEN: ${{ secrets.REVIEWED_PACKAGE_READ }}
         run: npm ci --ignore-scripts
 
       - name: Run install scripts without package credential

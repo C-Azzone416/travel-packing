@@ -68,18 +68,10 @@ export function stepLines(workflow: string, namePrefix: string): string[] | null
   return out;
 }
 
-/** #455 stage 3a: Production's only install (anonymous, public registry, SDK-free) and Preview's honest refusal. Exactly as reviewed. */
+/** #455 stage 3a: the one install both Preview and Production run (anonymous, public registry, no condition). Exactly as reviewed. */
 export const PUBLIC_INSTALL_STEP = [
-  "- name: Install without package credential (production)",
-  "if: env.TARGET == 'production'",
+  "- name: Install without package credential",
   "run: node scripts/public-install.mjs",
-];
-export const PREVIEW_REFUSAL_STEP = [
-  "- name: Preview needs the private SDK (fail closed)",
-  "if: env.TARGET == 'preview'",
-  "run: |",
-  'echo "::error::Preview needs the private Framebriar SDK, and this environment holds no package credential. Nothing was installed or deployed."',
-  "exit 1",
 ];
 
 /** The three steps that decide whether the stable alias moves, exactly as reviewed (#96). Any change is a deliberate edit here. */
@@ -211,7 +203,7 @@ export function checkDeployWorkflow(workflow: string): string[] {
     problems.push("the CI check must run scripts/require-ci.ts");
 
   // #455 stage 3a: this workflow holds no package credential at all. Production installs anonymously through the one reviewed helper
-  // (the pinned steps below); Preview fails closed. Dependency lifecycle scripts run later, and Vercel's own install is disabled.
+  // (the pinned step below), for Preview and Production alike. Dependency lifecycle scripts run later, and Vercel's own install is disabled.
   const permissionBlock = /^permissions:\n((?: {2}.*\n)*)/m.exec(workflow)?.[1] ?? "";
   if (/^ {2}packages:\s*/m.test(permissionBlock))
     problems.push("the deploy workflow must not grant the repository token package access");
@@ -219,6 +211,15 @@ export function checkDeployWorkflow(workflow: string): string[] {
     problems.push("the release gate must not install dependencies or receive the package secret");
   if (/FRAMEBRIAR_PACKAGES_TOKEN|REVIEWED_PACKAGE_READ|NODE_AUTH_TOKEN/.test(workflow))
     problems.push("the deploy workflow must not reference any package credential");
+  const gateSetup = stepsOf(jobBody(workflow, "gate") ?? "", "uses: actions/setup-node@");
+  if (
+    gateSetup.length !== 1 ||
+    !/^ {10}node-version-file: \.nvmrc$/m.test(gateSetup[0]) ||
+    !/^ {10}package-manager-cache: false$/m.test(gateSetup[0])
+  )
+    problems.push(
+      "the release gate runs TypeScript on the Node pinned in .nvmrc, with no npm cache",
+    );
   const setup = stepsOf(jobBody(workflow, "deploy") ?? "", "uses: actions/setup-node@");
   if (
     setup.length !== 1 ||
@@ -238,10 +239,10 @@ export function checkDeployWorkflow(workflow: string): string[] {
   if (
     at("scripts/public-install.mjs") < 0 ||
     at("scripts/public-install.mjs") > at("Run install scripts without package credential") ||
-    at("Preview needs the private SDK") > at("Run install scripts without package credential")
+    /Preview needs the private/.test(deployJob)
   )
     problems.push(
-      "the anonymous install and the Preview refusal must run before any dependency script",
+      "the one anonymous install (Preview and Production) must run before any dependency script, and Preview must not refuse",
     );
   const installScripts = stepsOf(
     jobBody(workflow, "deploy") ?? "",
@@ -409,8 +410,7 @@ export function checkDeployWorkflow(workflow: string): string[] {
     ["Production alias smoke test", PROD_SMOKE_STEP, "Production alias smoke test"],
     ["Smoke test", DEPLOY_SMOKE_STEP, "deployment smoke test"],
     ["Check the deploy environment", DEPLOY_ENV_STEP, "deployment environment check"],
-    ["Install without package credential", PUBLIC_INSTALL_STEP, "Production public install"],
-    ["Preview needs the private SDK", PREVIEW_REFUSAL_STEP, "Preview refusal"],
+    ["Install without package credential", PUBLIC_INSTALL_STEP, "anonymous public install"],
     ["Install the locked Vercel CLI", CLI_INSTALL_STEP, "locked Vercel CLI install"],
     ["Put the locked Vercel CLI on the PATH", CLI_PATH_STEP, "Vercel CLI PATH"],
     ["Delete superseded Preview deployments", CLEANUP_STEP, "Preview cleanup"],
@@ -749,13 +749,8 @@ export function checkCiWorkflow(workflow: string): string[] {
   // catches policy drift in reviewed YAML, not secret placement or old reruns.
   const pushOnly =
     "github.event_name == 'push' && (github.ref == 'refs/heads/develop' || github.ref == 'refs/heads/main') && github.ref_protected";
-  const rootInstall = [
-    "- name: Install",
-    "env:",
-    "NODE_AUTH_TOKEN: ${{ secrets.REVIEWED_PACKAGE_READ }}",
-    "run: npm ci --ignore-scripts",
-  ];
-  // #455: the credential lives only in this empty-by-default environment (develop/main only, no deployment object).
+  const rootInstall = ["- name: Install", "run: npm ci --ignore-scripts"];
+  // #455: the environment binding stays as a harmless develop/main boundary (no deployment object). It holds no secret any job reads.
   const environment =
     "    environment:\n      name: reviewed-package-ci\n      deployment: false\n";
   for (const name of ["mode", "checks", ...HEAVY_JOBS]) {
@@ -775,7 +770,7 @@ export function checkCiWorkflow(workflow: string): string[] {
       JSON.stringify(stepLines(job, "Install")) !== JSON.stringify(rootInstall)
     )
       problems.push(
-        `${name}'s fetch-only root install must receive the package token only on the reviewed npm ci step`,
+        `${name}'s root install must be exactly the reviewed anonymous npm ci step (no package token)`,
       );
     const setup = stepsOf(job, "uses: actions/setup-node@");
     if (
@@ -797,8 +792,8 @@ export function checkCiWorkflow(workflow: string): string[] {
       );
     }
   }
-  if ((workflow.match(/secrets\.REVIEWED_PACKAGE_READ/g) ?? []).length !== 6)
-    problems.push("the package secret may appear only on the six trusted root installs");
+  if (/REVIEWED_PACKAGE_READ|NODE_AUTH_TOKEN/.test(workflow))
+    problems.push("ci must not reference any package credential or NODE_AUTH_TOKEN");
   if (/FRAMEBRIAR_PACKAGES_TOKEN/.test(workflow))
     problems.push("the retired repository package secret must not be referenced by ci");
   if ((workflow.match(/^\s*environment:/gm) ?? []).length !== 6)
@@ -819,8 +814,8 @@ export function checkCiWorkflow(workflow: string): string[] {
     const job = body(name) ?? "";
     if (!/^ {4}timeout-minutes:\s*\d+/m.test(job))
       problems.push(`the ${name} job needs a timeout-minutes`);
-    if (/secrets\.(?!GITHUB_TOKEN\b|REVIEWED_PACKAGE_READ\b)/.test(job))
-      problems.push(`the ${name} job must read no secret but GITHUB_TOKEN or the package token`);
+    if (/secrets\.(?!GITHUB_TOKEN\b)/.test(job))
+      problems.push(`the ${name} job must read no secret but GITHUB_TOKEN`);
     if (/secrets:\s*inherit/.test(job)) problems.push(`the ${name} job must not inherit secrets`);
     if (/continue-on-error/.test(job))
       problems.push(`the ${name} job must not use continue-on-error`);

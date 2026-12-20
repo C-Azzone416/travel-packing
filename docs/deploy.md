@@ -70,14 +70,16 @@ reviewed credential-isolation design; otherwise it will fail closed because depe
 The Vercel CLI is installed from its own lockfile, `tools/vercel-cli` (the exact version, every transitive and its integrity hash; `npm ci --prefix tools/vercel-cli --ignore-scripts`, then on the PATH; never a global install or `npx`), and `VERCEL_CLI_VERSION` in the workflow must equal the locked version: see [tools/vercel-cli/README.md](../tools/vercel-cli/README.md) for how to upgrade it. `@neondatabase/auth` is pinned to an exact
 version in `package.json`. Bump either in a PR.
 
-The deploy workflow holds no package credential and restores no npm cache. **Production** installs anonymously with
-`node scripts/public-install.mjs`: manifests derived without the private Framebriar SDK (Production's build stubs every feedback
-module) feed `npm ci --ignore-scripts` from the public registry only; `.npmrc` is hidden just for that install, and the exact
+The deploy workflow holds no package credential and restores no npm cache. **Preview and Production** install the same way,
+anonymously, with `node scripts/public-install.mjs` (one unconditional, checker-pinned step): the manifests are checked to name no
+`@masra91` package (the browser feedback SDK is vendored MIT source in `vendor/framebriar`, so there is nothing private to fetch)
+and feed `npm ci --ignore-scripts` from the public registry only; `.npmrc` is hidden just for that install, and the exact
 original `package.json`, `package-lock.json` and `.npmrc` are restored byte for byte even if npm fails, then `git diff` must be
 clean and `node_modules/@masra91` absent. A separate credential-free step runs the pinned `esbuild` and `unrs-resolver` lifecycle
-scripts. **Preview needs the SDK** and its environment has no package credential, so its install step fails with an explicit error
-(see [CI](ci.md#package-access-during-455-containment)). `vercel build` skips dependency installation, and the production-capable
-`VERCEL_TOKEN` is not exposed to install or build.
+scripts. Preview keeps its real feedback UI (`check:preview-feedback-in-build` on the exact artifact) while Production still builds
+no feedback and its negative scans stay. `vercel build` skips dependency installation, and the production-capable
+`VERCEL_TOKEN` is not exposed to install or build. Every job runs the Node in `.nvmrc` (an exact release, see
+[Node version](ci.md#node-version)); the Vercel runtime Node is a project setting this repo does not control.
 
 ## Things to know
 
