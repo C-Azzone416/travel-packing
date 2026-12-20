@@ -142,8 +142,10 @@ jobs:
           DATABASE_URL_UNPOOLED: ${{ secrets.DATABASE_URL_UNPOOLED }}
           OWNER_EMAIL_ALLOWLIST: ${{ secrets.OWNER_EMAIL_ALLOWLIST }}
           NEON_AUTH_COOKIE_SECRET: ${{ secrets.NEON_AUTH_COOKIE_SECRET }}
-          # Optional, Preview only (#259): seals the server-held Framebriar credentials. Absent or invalid never fails the deploy; the
-          # script leaves it out and account feedback enrollment stays unavailable. A production run never writes it.
+          # Seals the server-held Framebriar credentials (#259). Preview: optional (retained until cleanup); absent or invalid never fails
+          # the deploy and the script leaves it out. Production: REQUIRED server key ring; absent or invalid stops the run before the
+          # build. Each target reads its own environment's secret: separate values, never copied between them. It is not a package
+          # credential (the Production package PAT is a separate secret used only by its install step).
           FRAMEBRIAR_CREDENTIAL_KEYS: ${{ secrets.FRAMEBRIAR_CREDENTIAL_KEYS }}
         run: npx tsx scripts/inject-deploy-secrets.ts ".vercel/.env.${TARGET}.local"
 
