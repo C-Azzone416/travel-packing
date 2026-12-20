@@ -54,8 +54,8 @@ which Preview does not contain; any other non-public URL or missing integrity ha
 the SDK present are unchanged and still need the reviewed package credential; this change does not touch them. No CI secret is
 copied into `preview` or `production`.
 
-**Flagged Production builds in CI (feedback stage 2).** Every Production deploy build now sets `FEEDBACK_PRODUCTION_BUILD=1` (notes only, screenshots
-off), so the flagged build is what ships; this is not a claim that it works live. The `build` job (SDK present, `reviewed-package-ci`) therefore keeps the unflagged Production builds, which must stay
+**Flagged Production builds in CI (feedback stage 2).** Every Production **deploy** through the reviewed workflow sets `FEEDBACK_PRODUCTION_BUILD=1` (notes only, screenshots
+off). CI's control builds and the default `build:production` script stay unflagged and feedback-free on purpose. This describes the staged release; it is not a claim that it works live, and the live deployment has not been verified or changed. The `build` job (SDK present, `reviewed-package-ci`) therefore keeps the unflagged control builds, which must stay
 feedback-free (`check:no-feedback-in-build`), and also builds Production flagged with both bundlers (`build:production-feedback`,
 `build:production-feedback:webpack`, screenshots off). Each flagged build must contain every Framebriar UI, server-route and SDK-chunk
 marker and no browser credential code (`check:production-feedback-in-build`), and still pass the capture, e2e-only and client-bundle

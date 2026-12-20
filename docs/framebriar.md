@@ -2,9 +2,9 @@
 
 Exact local development (`http://localhost:8080`) and the synthetic e2e build can send feedback to the shared Framebriar service
 through its browser SDK, `@masra91/framebriar`. **Preview contains none of it**: it deliberately omits feedback UI, routes
-and SDK so it installs anonymously and SDK-free (#625). **Every Production deploy build** is flagged `FEEDBACK_PRODUCTION_BUILD=1` and carries
+and SDK so it installs anonymously and SDK-free (#625). **A Production deploy through the reviewed workflow** is flagged `FEEDBACK_PRODUCTION_BUILD=1` and carries
 feedback as **notes only, with screenshot capture off** (`FEEDBACK_SCREENSHOTS=0`); the runtime honours it only at the canonical Production
-origin. This does not claim it works live: that needs the owner's keys, the real SDK and an actual receipt (see the end of this page). The SDK is private, and this repository
+origin. This describes the staged release, not the live deployment (not verified or changed here), and does not claim it works live: that needs the owner's keys, the real SDK and an actual receipt (see the end of this page). The SDK is private, and this repository
 consumes Mason's maintained `0.4.1` GitHub Package directly. It does not copy the package archive, Framebriar service, owner
 admin tooling, infrastructure, credentials, invitations or backend configuration into the repository. We consume the SDK and
 never change the service here. The contract remains the private source repository's `docs/general-feedback-v2.md` and
@@ -38,7 +38,7 @@ This repository neither provisions nor configures Blob storage; runtime service 
 ## Build and exact-origin boundary
 
 The real feature modules are compiled into `next dev`, the synthetic e2e build and a **flagged Production build**
-(`VERCEL_ENV=production` with `FEEDBACK_PRODUCTION_BUILD=1`, which every Production deploy sets). `next.config.ts` replaces every
+(`VERCEL_ENV=production` with `FEEDBACK_PRODUCTION_BUILD=1`, which every Production deploy through the reviewed workflow sets; CI control builds and the default `build:production` script stay unflagged and feedback-free by design). `next.config.ts` replaces every
 app entry point (`FeedbackAccess`, `FeedbackReportHost`, `FeedbackNotice`, `FeedbackSettings`, and the server routes) with one
 inert module in Preview (even with the e2e flag), in an unflagged Production build and in ordinary non-development builds, for both
 Turbopack and webpack. `npm run check:no-feedback-in-build` proves the UI, the server enrollment code and the access, outbox and
@@ -65,7 +65,7 @@ Within local/e2e builds, **screenshot capture** has its own build-time choice,
 | --------------------------------------- | ----------------- | -------------- |
 | Exact local development, e2e            | Yes               | Yes by default |
 | Preview, unflagged Production           | **No**            | **No**         |
-| Flagged Production (every deploy)       | Yes (notes only)  | **No**         |
+| Flagged Production (reviewed deploy)    | Yes (notes only)  | **No**         |
 | Local/e2e with `FEEDBACK_SCREENSHOTS=0` | Yes               | No             |
 
 When off, `next.config.ts` resolves `@/features/feedback/screenshot-capture` to `screenshot-capture.disabled.ts` (the same
