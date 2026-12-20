@@ -198,3 +198,83 @@ describe("saving and sending", () => {
     box.stop();
   });
 });
+
+describe("disconnect and reconnect within one app account (the actual adapter path)", () => {
+  it("keeps the same account scope, so retained reports stay queued and go out under the account's next enrollment", async () => {
+    // Account A saves while its transport is down.
+    const first = await open(KEY_A, failing());
+    await first.start();
+    const saved = await first.enqueue({
+      report: report(),
+      media: null,
+      includeDiagnostics: false,
+      enrollmentRef: accountScope(KEY_A),
+    });
+    first.stop();
+    const before = idb.rows(DB_A);
+    expect(before).toHaveLength(1);
+    // The person disconnects and later connects again, possibly to a different Framebriar identity. The server's status route still
+    // answers the same outboxKey for this account, so the app builds the same outbox: same database, same reference, nothing held.
+    // This is NOT remote-enrollment isolation (the reference is the account's, never a Framebriar enrollment's); it is the
+    // documented behavior that unsent reports follow the account across a disconnect.
+    const send = delivering();
+    const again = await open(KEY_A, send);
+    expect(idb.names()).toEqual([DB_A]);
+    await again.start();
+    expect(before[0]).toMatchObject({ enrollmentRef: accountScope(KEY_A) });
+    expect(send).toHaveBeenCalledTimes(1);
+    expect(send.mock.calls[0][0].report.id).toBe(saved.id);
+    expect(idb.rows(DB_A)).toHaveLength(0);
+    again.stop();
+  });
+
+  it("is different from switching ACCOUNT: another account (key) never receives or sends these reports", async () => {
+    const first = await open(KEY_A, failing());
+    await first.start();
+    await first.enqueue({
+      report: report(),
+      media: null,
+      includeDiagnostics: false,
+      enrollmentRef: accountScope(KEY_A),
+    });
+    first.stop();
+    const send = delivering();
+    const other = await open(KEY_B, send);
+    await other.start();
+    await other.resume();
+    expect(send).not.toHaveBeenCalled();
+    expect(idb.rows(DB_A)).toHaveLength(1);
+    expect(other.status()).toMatchObject({ items: 0 });
+    other.stop();
+  });
+});
+
+describe("no default transport or token path", () => {
+  it("never reaches the SDK's own HTTPS/Bearer transport, even when the app's transport keeps failing", async () => {
+    const send = failing();
+    const box = await open(KEY_A, send);
+    await box.start();
+    await box.enqueue({
+      report: report(),
+      media: null,
+      includeDiagnostics: false,
+      enrollmentRef: accountScope(KEY_A),
+    });
+    await box.resume();
+    expect(send).toHaveBeenCalled();
+    // Every call carried a token getter that yields nothing, and the SDK's default (fetch-based) transport was never used.
+    for (const [options] of send.mock.calls as unknown as [{ getToken: () => Promise<unknown> }][])
+      expect(await options.getToken()).toBeUndefined();
+    expect(fetchSpy).not.toHaveBeenCalled();
+    box.stop();
+  });
+
+  it("is built with the app's transport: the outbox builder cannot run without one", async () => {
+    const source = (await import("node:fs")).readFileSync(
+      "src/features/feedback/FeedbackAccess.tsx",
+      "utf8",
+    );
+    expect(source).toMatch(/createDurableFeedback\(\{[\s\S]*?\bsend,/);
+    expect(source).not.toMatch(/getToken\s*:/);
+  });
+});
