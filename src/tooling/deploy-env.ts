@@ -2,6 +2,7 @@
 // It reports variable NAMES only, never values: a value could be a connection string or a secret.
 
 import { isPlainEmail } from "../server/auth/allowlist";
+import { parseKeyRing } from "../server/feedback/key-ring";
 import { screenshotEnvProblems } from "./feedback-screenshots";
 
 export type DeployTarget = "preview" | "production";
@@ -241,6 +242,12 @@ export function checkDeployEnv(
   if (target === "production") {
     if (closeAccount === "1") {
       problems.push("CLOSE_ACCOUNT_ENABLED must not be enabled in production");
+    }
+    // The Production build carries feedback (FEEDBACK_PRODUCTION_BUILD), so enrollment needs the key ring that seals its credentials.
+    if (!parseKeyRing(env.FRAMEBRIAR_CREDENTIAL_KEYS)) {
+      problems.push(
+        "FRAMEBRIAR_CREDENTIAL_KEYS is missing or not a valid key ring; Production feedback cannot work without it",
+      );
     }
     // Production proves it is looking at ITS database: both connection strings must be on PRODUCTION_DB_HOST.
     const prodHost = productionHost(productionDbHost);

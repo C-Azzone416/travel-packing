@@ -68,10 +68,30 @@ export function stepLines(workflow: string, namePrefix: string): string[] | null
   return out;
 }
 
-/** #455 stage 3a: the deploy's only install, for Preview and Production alike (anonymous, public registry, SDK-free, unconditional). Exactly as reviewed. */
-export const PUBLIC_INSTALL_STEP = [
-  "- name: Install without package credential",
+/** Preview carries no feedback, so it installs anonymously (public registry, SDK-free). Exactly as reviewed. */
+export const PREVIEW_INSTALL_STEP = [
+  "- name: Install without package credential (preview)",
+  "if: env.TARGET == 'preview'",
   "run: node scripts/public-install.mjs",
+];
+
+/**
+ * Production builds with feedback, so it needs the private SDK: the ONE step in the workflow that holds a package credential
+ * (a read-only secret of the `production` environment), scoped to this step's `env:` alone. Exactly as reviewed.
+ */
+export const PRODUCTION_INSTALL_STEP = [
+  "- name: Install with the Production package credential (this step only)",
+  "if: env.TARGET == 'production'",
+  "env:",
+  "NODE_AUTH_TOKEN: ${{ secrets.PRODUCTION_PACKAGE_READ }}",
+  "run: npm ci --ignore-scripts",
+];
+
+/** Right after that install, without the credential: nothing changed in git, the pinned SDK is present, no credential variable remains. */
+export const PRODUCTION_INSTALL_PROOF_STEP = [
+  "- name: Prove the Production install (no credential left, manifests unchanged)",
+  "if: env.TARGET == 'production'",
+  "run: node scripts/verify-production-install.mjs",
 ];
 
 /** The three steps that decide whether the stable alias moves, exactly as reviewed (#96). Any change is a deliberate edit here. */
@@ -202,15 +222,29 @@ export function checkDeployWorkflow(workflow: string): string[] {
   if (!/scripts\/require-ci\.ts/.test(requireCi))
     problems.push("the CI check must run scripts/require-ci.ts");
 
-  // #455 stage 3a: this workflow holds no package credential at all. Production installs anonymously through the one reviewed helper
-  // (the pinned steps below); Preview fails closed. Dependency lifecycle scripts run later, and Vercel's own install is disabled.
+  // #455: the whole workflow holds exactly ONE package credential reference: secrets.PRODUCTION_PACKAGE_READ, as the NODE_AUTH_TOKEN of the
+  // pinned Production install step (checked below). Preview installs anonymously; no other step, job or workflow-level env holds one.
+  const codeOnly = workflow
+    .split("\n")
+    .filter((line) => !/^\s*#/.test(line))
+    .join("\n");
   const permissionBlock = /^permissions:\n((?: {2}.*\n)*)/m.exec(workflow)?.[1] ?? "";
   if (/^ {2}packages:\s*/m.test(permissionBlock))
     problems.push("the deploy workflow must not grant the repository token package access");
   if (stepsOf(jobBody(workflow, "gate") ?? "", "run: npm ci\n").length !== 0)
     problems.push("the release gate must not install dependencies or receive the package secret");
-  if (/FRAMEBRIAR_PACKAGES_TOKEN|REVIEWED_PACKAGE_READ|NODE_AUTH_TOKEN/.test(workflow))
-    problems.push("the deploy workflow must not reference any package credential");
+  if (
+    /FRAMEBRIAR_PACKAGES_TOKEN|REVIEWED_PACKAGE_READ|NPM_AUTH_TOKEN|NPM_TOKEN/.test(codeOnly) ||
+    /secrets\.(?!PRODUCTION_PACKAGE_READ\b)\w*(?:PACKAGE|NPM)\w*/.test(codeOnly)
+  )
+    problems.push("the deploy workflow must not reference any other package credential");
+  if (
+    count(/secrets\.PRODUCTION_PACKAGE_READ\b/g) !== 1 ||
+    (codeOnly.match(/NODE_AUTH_TOKEN/g) ?? []).length !== 1
+  )
+    problems.push(
+      "the Production package secret must be referenced exactly once, as NODE_AUTH_TOKEN of the Production install step",
+    );
   const setup = stepsOf(jobBody(workflow, "deploy") ?? "", "uses: actions/setup-node@");
   if (
     setup.length !== 1 ||
@@ -218,20 +252,30 @@ export function checkDeployWorkflow(workflow: string): string[] {
     /^ +cache:/m.test(setup[0])
   )
     problems.push("the deploy job must not restore or save an npm cache");
+  if (/registry-url|always-auth/.test(setup[0] ?? ""))
+    problems.push("setup-node must not write a package registry credential file");
   const deployJob = jobBody(workflow, "deploy") ?? "";
-  if (
-    stepsOf(deployJob, "npm ci --ignore-scripts\n").length !== 0 ||
-    /npm install\b/.test(deployJob)
-  )
+  const rootInstalls = [...deployJob.matchAll(/^\s*run:\s*(npm (?:ci|install|i)\b[^\n]*)$/gm)]
+    .map((match) => match[1].trim())
+    .filter((command) => !command.includes("--prefix tools/vercel-cli"));
+  if (rootInstalls.length !== 1 || rootInstalls[0] !== "npm ci --ignore-scripts")
     problems.push(
-      "the deploy job must install dependencies only through scripts/public-install.mjs",
+      "the deploy job must install dependencies only through scripts/public-install.mjs (Preview) and the one pinned Production npm ci --ignore-scripts step",
     );
   const at = (needle: string) => deployJob.indexOf(needle);
+  const lifecycle = at("Run install scripts without package credential");
   if (
     at("scripts/public-install.mjs") < 0 ||
-    at("scripts/public-install.mjs") > at("Run install scripts without package credential")
+    at("scripts/public-install.mjs") > lifecycle ||
+    at("Install with the Production package credential") < 0 ||
+    at("Install with the Production package credential") > lifecycle ||
+    at("scripts/verify-production-install.mjs") <
+      at("Install with the Production package credential") ||
+    at("scripts/verify-production-install.mjs") > lifecycle
   )
-    problems.push("the anonymous install must run before any dependency script");
+    problems.push(
+      "the installs and the Production install proof must run before any dependency script",
+    );
   const installScripts = stepsOf(
     jobBody(workflow, "deploy") ?? "",
     "Run install scripts without package credential",
@@ -254,40 +298,46 @@ export function checkDeployWorkflow(workflow: string): string[] {
     );
   if (!/npx tsx scripts\/check-package-credentials\.ts/.test(buildStep))
     problems.push("vercel build must fail closed when a package credential is present");
-  // Feedback is absent from BOTH deployed targets, so its check is unconditional (no `if:`); screenshot capture stays Production's.
-  for (const [name, command, condition, message] of [
+  // Each deployed target is held to its own artifact check, on the exact Vercel artifact, after the build and before the upload.
+  const scans = [
     [
-      "Deploy contains no feedback UI or browser SDK",
-      "check:no-feedback-in-build",
-      false,
-      "the exact Vercel artifact, Preview and Production alike, must prove feedback UI and SDK are absent",
+      "Preview contains no feedback UI or browser SDK",
+      "npm run check:no-feedback-in-build -- \\.vercel/output \\.next",
+      "preview",
+      "the exact Vercel Preview artifact must prove feedback UI and SDK are absent",
+    ],
+    [
+      "Production contains feedback UI and browser SDK, and no browser credential code",
+      "npm run check:production-feedback-in-build -- \\.vercel/output \\.next",
+      "production",
+      "the exact Vercel Production artifact must prove feedback UI and SDK are present and no browser credential code is",
     ],
     [
       "Production contains no screenshot capture",
-      "check:no-capture-in-build",
-      true,
+      "npm run check:no-capture-in-build -- \\.vercel/output",
+      "production",
       "the exact Vercel Production artifact must prove screenshot capture is absent",
     ],
-  ] as const) {
+    [
+      "Production client bundle holds no secret or server-only code",
+      "npm run check:client-bundle",
+      "production",
+      "the Production client bundle must be scanned for secrets and server-only code",
+    ],
+  ] as const;
+  for (const [name, command, target, message] of scans) {
     const steps = stepsOf(jobBody(workflow, "deploy") ?? "", name);
     if (
       steps.length !== 1 ||
-      /^\s*if:/m.test(steps[0]) === !condition ||
-      (condition && !/if:\s*env\.TARGET == 'production'/.test(steps[0])) ||
-      !new RegExp(
-        `run: npm run ${command} -- \\.vercel/output${command === "check:no-feedback-in-build" ? " \\.next" : ""}\\s*$`,
-        "m",
-      ).test(steps[0])
+      !new RegExp(`^\\s*if:\\s*env\\.TARGET == '${target}'\\s*$`, "m").test(steps[0]) ||
+      !new RegExp(`^\\s*run: ${command}\\s*$`, "m").test(steps[0])
     ) {
       problems.push(message);
     }
   }
   const buildIndex = workflow.indexOf("      - name: Build\n");
   const deployIndex = workflow.indexOf("      - name: Deploy\n");
-  for (const check of [
-    "Deploy contains no feedback UI or browser SDK",
-    "Production contains no screenshot capture",
-  ]) {
+  for (const [check] of scans) {
     const index = workflow.indexOf(`      - name: ${check}\n`);
     if (!(index > buildIndex && index < deployIndex)) {
       problems.push(`${check} must run after build and before deploy`);
@@ -298,9 +348,18 @@ export function checkDeployWorkflow(workflow: string): string[] {
   if (/NODE_AUTH_TOKEN/.test(cliInstall))
     problems.push("the independently locked Vercel CLI install must not receive the package token");
 
-  // A production build never captures screenshots (#130): the switch is forced off on the build line itself.
+  // A production build never captures screenshots (#130), and it is the ONLY build that switches feedback on: both are set on the
+  // build line itself (repo-controlled, never from a deployment setting; check-deploy-env refuses the flag in the pulled environment).
   if (!/FEEDBACK_SCREENSHOTS=0 vercel build --prod/.test(workflow))
     problems.push("the production build must set FEEDBACK_SCREENSHOTS=0");
+  if (
+    !/VERCEL_ENV=production FEEDBACK_PRODUCTION_BUILD=1 FEEDBACK_SCREENSHOTS=0 vercel build --prod/.test(
+      workflow,
+    )
+  )
+    problems.push("the production build must set FEEDBACK_PRODUCTION_BUILD=1 on its build line");
+  if ((codeOnly.match(/FEEDBACK_PRODUCTION_BUILD/g) ?? []).length !== 1)
+    problems.push("only the production build line may set FEEDBACK_PRODUCTION_BUILD");
 
   // The gate decides the target and holds no secret and no environment.
   const gate = jobBody(workflow, "gate");
@@ -388,7 +447,17 @@ export function checkDeployWorkflow(workflow: string): string[] {
     ["Production alias smoke test", PROD_SMOKE_STEP, "Production alias smoke test"],
     ["Smoke test", DEPLOY_SMOKE_STEP, "deployment smoke test"],
     ["Check the deploy environment", DEPLOY_ENV_STEP, "deployment environment check"],
-    ["Install without package credential", PUBLIC_INSTALL_STEP, "public install"],
+    [
+      "Install without package credential (preview)",
+      PREVIEW_INSTALL_STEP,
+      "Preview public install",
+    ],
+    [
+      "Install with the Production package credential",
+      PRODUCTION_INSTALL_STEP,
+      "Production package install",
+    ],
+    ["Prove the Production install", PRODUCTION_INSTALL_PROOF_STEP, "Production install proof"],
     ["Install the locked Vercel CLI", CLI_INSTALL_STEP, "locked Vercel CLI install"],
     ["Put the locked Vercel CLI on the PATH", CLI_PATH_STEP, "Vercel CLI PATH"],
     ["Delete superseded Preview deployments", CLEANUP_STEP, "Preview cleanup"],

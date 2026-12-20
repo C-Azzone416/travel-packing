@@ -27,8 +27,15 @@ try {
     for (const problem of result.problems) console.error(`${target} secrets: ${problem}`);
     process.exit(1);
   }
-  // Optional and Preview-only: it can never fail the deploy, and a missing or invalid ring just leaves enrollment unavailable.
-  const keys = applyFramebriarKeys(result.text, process.env, target);
+  // Optional for Preview (a missing or invalid ring just leaves enrollment unavailable). REQUIRED for Production, whose build carries
+  // feedback: without a valid ring the tab would exist but enrollment could never work, so the run stops before anything is built.
+  const keys = applyFramebriarKeys(result.text, process.env);
+  if (target === "production" && keys.state !== "injected") {
+    console.error(
+      `production secrets: ${FRAMEBRIAR_KEYS_SECRET} is ${keys.state === "omitted" ? "missing" : "not a valid key ring"}; Production feedback cannot work without it. Nothing was built.`,
+    );
+    process.exit(1);
+  }
   writeFileSync(file, keys.text);
   chmodSync(file, 0o600);
   console.log(`${target} secrets: injected ${INJECTED_SECRETS.join(", ")} (values not shown)`);

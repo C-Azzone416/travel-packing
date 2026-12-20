@@ -76,12 +76,27 @@ jobs:
           node-version-file: .nvmrc
           package-manager-cache: false
 
-      # #455 stage 3a. No package credential reaches this job. Neither Preview nor Production needs the private SDK (next.config.ts
-      # stubs every feedback module in any deployed build), so both install anonymously from the public registry with manifests
-      # derived without the SDK; the helper then restores the exact source manifests and proves it (git diff, SDK absent) before
-      # anything builds.
-      - name: Install without package credential
+      # Preview carries no feedback (next.config.ts stubs every feedback module in a Preview build), so it never needs the private SDK and
+      # installs anonymously from the public registry with manifests derived without the SDK (#455 stage 3a).
+      - name: Install without package credential (preview)
+        if: env.TARGET == 'preview'
         run: node scripts/public-install.mjs
+
+      # Production builds WITH feedback, so it needs the private SDK at build. This is the ONLY step in the workflow that holds a package
+      # credential: a read-only secret of the `production` environment (main only, manual dispatch with the typed SHA), step-scoped to
+      # `npm ci --ignore-scripts` so no dependency lifecycle script, build, Vercel or later step ever sees it. npm ci checks every
+      # installed byte against the lockfile integrity. Never an artifact, cache or output handed to another job.
+      - name: Install with the Production package credential (this step only)
+        if: env.TARGET == 'production'
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.PRODUCTION_PACKAGE_READ }}
+        run: npm ci --ignore-scripts
+
+      # Without the credential: the install changed nothing in git, the pinned SDK (and nothing else private) is there, and no package
+      # credential variable is left in the environment.
+      - name: Prove the Production install (no credential left, manifests unchanged)
+        if: env.TARGET == 'production'
+        run: node scripts/verify-production-install.mjs
 
       # Dependency lifecycle scripts are untrusted install-time code. Run them only after the step-scoped package
       # credential is gone. The repo's own prepare script installs its local git hooks and is harmless on the runner.
@@ -144,7 +159,7 @@ jobs:
       - name: Build
         run: |
           npx tsx scripts/check-package-credentials.ts
-          if [ "$TARGET" = production ]; then VERCEL_ENV=production FEEDBACK_SCREENSHOTS=0 vercel build --prod; else vercel build; fi
+          if [ "$TARGET" = production ]; then VERCEL_ENV=production FEEDBACK_PRODUCTION_BUILD=1 FEEDBACK_SCREENSHOTS=0 vercel build --prod; else vercel build; fi
 
       # An output without server functions deploys "fine" and then answers every request with a 404; stop before uploading it.
       - name: The build output has server functions
@@ -158,12 +173,22 @@ jobs:
 
       # The output holds the browser files and function configuration; its server functions point at the compiled server files that
       # stay in `.next` (filePathMap). Server-side Framebriar code (#259) is therefore only visible there, so both are scanned.
-      - name: Deploy contains no feedback UI or browser SDK
+      - name: Preview contains no feedback UI or browser SDK
+        if: env.TARGET == 'preview'
         run: npm run check:no-feedback-in-build -- .vercel/output .next
+
+      - name: Production contains feedback UI and browser SDK, and no browser credential code
+        if: env.TARGET == 'production'
+        run: npm run check:production-feedback-in-build -- .vercel/output .next
 
       - name: Production contains no screenshot capture
         if: env.TARGET == 'production'
         run: npm run check:no-capture-in-build -- .vercel/output
+
+      # What the browser can download in the Production artifact holds no server secret, secret-shaped value or server-only code.
+      - name: Production client bundle holds no secret or server-only code
+        if: env.TARGET == 'production'
+        run: npm run check:client-bundle
 
       # The migrate and seed steps use the GitHub environment's secret, which the Vercel env check never sees. Prove it
       # points at the right database first: not production in a preview run, production in a production run.

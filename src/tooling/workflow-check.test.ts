@@ -125,20 +125,52 @@ describe("checkDeployWorkflow: each rule fails when its line is broken", () => {
       /must not grant the repository token package access/,
     ],
     [
-      "the retired package secret returns on an install",
+      "the retired package secret returns on the Preview install",
       mutate(
         "        run: node scripts/public-install.mjs",
         "        env:\n          NODE_AUTH_TOKEN: ${{ secrets.FRAMEBRIAR_PACKAGES_TOKEN }}\n        run: node scripts/public-install.mjs",
       ),
-      /must not reference any package credential/,
+      /must not reference any other package credential/,
     ],
     [
-      "the new package secret appears in the deploy workflow",
+      "the CI package secret appears in the deploy workflow",
       mutate(
         "      - name: Build\n        run:",
         "      - name: Build\n        env:\n          X: ${{ secrets.REVIEWED_PACKAGE_READ }}\n        run:",
       ),
-      /must not reference any package credential/,
+      /must not reference any other package credential/,
+    ],
+    [
+      "the Production package secret is also read by another step",
+      mutate(
+        "      - name: Build\n        run:",
+        "      - name: Build\n        env:\n          X: ${{ secrets.PRODUCTION_PACKAGE_READ }}\n        run:",
+      ),
+      /referenced exactly once/,
+    ],
+    [
+      "the Production package secret is exposed to the whole job",
+      mutate(
+        "    env:\n      TARGET: ${{ needs.gate.outputs.target }}\n",
+        "    env:\n      TARGET: ${{ needs.gate.outputs.target }}\n      NODE_AUTH_TOKEN: ${{ secrets.PRODUCTION_PACKAGE_READ }}\n",
+      ),
+      /referenced exactly once/,
+    ],
+    [
+      "a second package credential name appears on another step",
+      mutate(
+        "      - name: Build\n        run:",
+        "      - name: Build\n        env:\n          X: ${{ secrets.NPM_TOKEN_EXTRA }}\n        run:",
+      ),
+      /must not reference any other package credential/,
+    ],
+    [
+      "repository-token package access is added",
+      mutate(
+        "  actions: read # to read the `ci` result for this commit",
+        "  actions: read # to read the `ci` result for this commit\n  packages: read",
+      ),
+      /must not grant the repository token package access/,
     ],
     [
       "an npm cache is restored for the deploy",
@@ -146,7 +178,15 @@ describe("checkDeployWorkflow: each rule fails when its line is broken", () => {
       /must not restore or save an npm cache/,
     ],
     [
-      "a plain root npm ci comes back",
+      "setup-node writes a registry credential file",
+      mutate(
+        "          package-manager-cache: false\n",
+        "          package-manager-cache: false\n          registry-url: https://npm.pkg.github.com\n",
+      ),
+      /must not write a package registry credential file/,
+    ],
+    [
+      "a plain root npm ci comes back on the Preview install",
       mutate(
         "        run: node scripts/public-install.mjs",
         "        run: npm ci --ignore-scripts",
@@ -154,23 +194,68 @@ describe("checkDeployWorkflow: each rule fails when its line is broken", () => {
       /only through scripts\/public-install\.mjs/,
     ],
     [
-      "the anonymous install is limited to Production again (Preview would be left without an install)",
+      "an extra npm install is added",
       mutate(
-        "      - name: Install without package credential\n        run: node scripts/public-install.mjs",
-        "      - name: Install without package credential\n        if: env.TARGET == 'production'\n        run: node scripts/public-install.mjs",
+        "      - name: Build\n        run:",
+        "      - name: Build\n        run: npm install left-pad\n      - name: Build2\n        run:",
       ),
-      /public install step must be exactly as reviewed/,
+      /only through scripts\/public-install\.mjs/,
     ],
     [
-      "the anonymous install is removed",
-      mutate(/      - name: Install without package credential\n.*\n\n/, ""),
-      /public install step must be exactly as reviewed/,
-    ],
-    [
-      "dependency scripts run before the anonymous install",
+      "the Preview install is unconditional (it would also run for Production)",
       mutate(
-        "      - name: Install without package credential\n",
-        "      - name: Run install scripts without package credential\n        run: npm rebuild esbuild unrs-resolver && node scripts/install-hooks.mjs\n\n      - name: Install without package credential\n",
+        "        if: env.TARGET == 'preview'\n        run: node scripts/public-install.mjs",
+        "        run: node scripts/public-install.mjs",
+      ),
+      /Preview public install step must be exactly as reviewed/,
+    ],
+    [
+      "the Preview install is removed",
+      mutate(/      - name: Install without package credential \(preview\)\n.*\n.*\n\n/, ""),
+      /Preview public install step must be exactly as reviewed/,
+    ],
+    [
+      "the Production install runs for Preview too",
+      mutate(
+        "      - name: Install with the Production package credential (this step only)\n        if: env.TARGET == 'production'\n",
+        "      - name: Install with the Production package credential (this step only)\n",
+      ),
+      /Production package install step must be exactly as reviewed/,
+    ],
+    [
+      "the Production install runs a different command",
+      mutate(
+        "          NODE_AUTH_TOKEN: ${{ secrets.PRODUCTION_PACKAGE_READ }}\n        run: npm ci --ignore-scripts",
+        "          NODE_AUTH_TOKEN: ${{ secrets.PRODUCTION_PACKAGE_READ }}\n        run: npm ci",
+      ),
+      /Production package install step must be exactly as reviewed/,
+    ],
+    [
+      "the Production install is removed",
+      mutate(
+        /      - name: Install with the Production package credential[^\n]*\n(?: {8}.*\n)+\n/,
+        "",
+      ),
+      /Production package install step must be exactly as reviewed/,
+    ],
+    [
+      "the Production install proof is removed",
+      mutate(/      - name: Prove the Production install[^\n]*\n(?: {8}.*\n)+\n/, ""),
+      /Production install proof step must be exactly as reviewed/,
+    ],
+    [
+      "the Production install proof is not a Production-only step",
+      mutate(
+        "        if: env.TARGET == 'production'\n        run: node scripts/verify-production-install.mjs",
+        "        run: node scripts/verify-production-install.mjs",
+      ),
+      /Production install proof step must be exactly as reviewed/,
+    ],
+    [
+      "dependency scripts run before the installs",
+      mutate(
+        "      - name: Install without package credential (preview)\n",
+        "      - name: Run install scripts without package credential\n        run: npm rebuild esbuild unrs-resolver && node scripts/install-hooks.mjs\n\n      - name: Install without package credential (preview)\n",
       ),
       /must run before any dependency script/,
     ],
@@ -178,7 +263,7 @@ describe("checkDeployWorkflow: each rule fails when its line is broken", () => {
       "vercel build receives the package token",
       mutate(
         "      - name: Build\n        run:",
-        "      - name: Build\n        env:\n          NODE_AUTH_TOKEN: ${{ secrets.FRAMEBRIAR_PACKAGES_TOKEN }}\n        run:",
+        "      - name: Build\n        env:\n          NODE_AUTH_TOKEN: ${{ secrets.PRODUCTION_PACKAGE_READ }}\n        run:",
       ),
       /vercel build and everything it launches must not receive/,
     ],
@@ -188,36 +273,65 @@ describe("checkDeployWorkflow: each rule fails when its line is broken", () => {
       /vercel build must fail closed when a package credential is present/,
     ],
     [
-      "the feedback exclusion check scanning only the output, which holds no server code",
+      "the Preview artifact check scans only the output, which holds no server code",
       mutate(
         "run: npm run check:no-feedback-in-build -- .vercel/output .next",
         "run: npm run check:no-feedback-in-build -- .vercel/output",
       ),
-      /Preview and Production alike, must prove feedback UI and SDK are absent/,
+      /Preview artifact must prove feedback UI and SDK are absent/,
     ],
     [
-      "the feedback exclusion check is removed",
+      "the Preview artifact check is removed",
+      mutate(/      - name: Preview contains no feedback UI or browser SDK\n(?: {8}.*\n)+\n/, ""),
+      /Preview artifact must prove feedback UI and SDK are absent/,
+    ],
+    [
+      "the Preview artifact check runs for Production only",
       mutate(
-        /      - name: Deploy contains no feedback UI or browser SDK\n        run: npm run check:no-feedback-in-build -- \.vercel\/output \.next\n\n/,
+        "        if: env.TARGET == 'preview'\n        run: npm run check:no-feedback-in-build",
+        "        if: env.TARGET == 'production'\n        run: npm run check:no-feedback-in-build",
+      ),
+      /Preview artifact must prove feedback UI and SDK are absent/,
+    ],
+    [
+      "the Production positive feedback check is removed",
+      mutate(
+        /      - name: Production contains feedback UI and browser SDK, and no browser credential code\n(?: {8}.*\n)+\n/,
         "",
       ),
-      /Preview and Production alike, must prove feedback UI and SDK are absent/,
+      /Production artifact must prove feedback UI and SDK are present/,
     ],
     [
-      "the feedback exclusion check is limited to Production, so Preview is unchecked",
+      "the Production positive feedback check scans only the output",
       mutate(
-        "      - name: Deploy contains no feedback UI or browser SDK\n",
-        "      - name: Deploy contains no feedback UI or browser SDK\n        if: env.TARGET == 'production'\n",
+        "run: npm run check:production-feedback-in-build -- .vercel/output .next",
+        "run: npm run check:production-feedback-in-build -- .vercel/output",
       ),
-      /Preview and Production alike, must prove feedback UI and SDK are absent/,
+      /Production artifact must prove feedback UI and SDK are present/,
     ],
     [
-      "the feedback exclusion check is replaced by the old Preview-positive check",
+      "the Production positive feedback check is replaced by the negative one",
       mutate(
+        "run: npm run check:production-feedback-in-build -- .vercel/output .next",
         "run: npm run check:no-feedback-in-build -- .vercel/output .next",
-        "run: npm run check:preview-feedback-in-build -- .vercel/output .next",
       ),
-      /Preview and Production alike, must prove feedback UI and SDK are absent/,
+      /Production artifact must prove feedback UI and SDK are present/,
+    ],
+    [
+      "the Production positive feedback check runs for Preview",
+      mutate(
+        "        if: env.TARGET == 'production'\n        run: npm run check:production-feedback-in-build",
+        "        if: env.TARGET == 'preview'\n        run: npm run check:production-feedback-in-build",
+      ),
+      /Production artifact must prove feedback UI and SDK are present/,
+    ],
+    [
+      "the Production client bundle scan is removed",
+      mutate(
+        /      # What the browser can download[^\n]*\n      - name: Production client bundle holds no secret or server-only code\n(?: {8}.*\n)+/,
+        "",
+      ),
+      /Production client bundle must be scanned/,
     ],
     [
       "the Production capture exclusion check is weakened",
@@ -274,6 +388,16 @@ describe("checkDeployWorkflow: each rule fails when its line is broken", () => {
       "a production build that does not force screenshots off",
       mutate("FEEDBACK_SCREENSHOTS=0 vercel build --prod", "vercel build --prod"),
       /production build must set FEEDBACK_SCREENSHOTS=0/,
+    ],
+    [
+      "a production build that does not switch feedback on",
+      mutate("FEEDBACK_PRODUCTION_BUILD=1 FEEDBACK_SCREENSHOTS=0", "FEEDBACK_SCREENSHOTS=0"),
+      /production build must set FEEDBACK_PRODUCTION_BUILD=1/,
+    ],
+    [
+      "the Preview build also switches Production feedback on",
+      mutate("; else vercel build; fi", "; else FEEDBACK_PRODUCTION_BUILD=1 vercel build; fi"),
+      /only the production build line may set FEEDBACK_PRODUCTION_BUILD/,
     ],
     [
       "the gate reads a secret",
