@@ -8,6 +8,7 @@ const config = [
   {
     ignores: [
       "reference/**",
+      "vendor/**",
       ".next/**",
       ".vercel/**",
       "coverage/**",

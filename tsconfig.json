@@ -20,7 +20,9 @@
       }
     ],
     "paths": {
-      "@/*": ["./src/*"]
+      "@/*": ["./src/*"],
+      "@masra91/framebriar/protocol": ["./vendor/framebriar/src/protocol.mjs"],
+      "@masra91/framebriar/browser/*": ["./vendor/framebriar/adapters/browser/*.mjs"]
     }
   },
   "include": [

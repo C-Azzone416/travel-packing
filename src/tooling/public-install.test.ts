@@ -9,7 +9,6 @@ const packageText = readFileSync("package.json", "utf8");
 const lockText = readFileSync("package-lock.json", "utf8");
 const npmrc = readFileSync(".npmrc", "utf8");
 type Json = Record<string, any>; // eslint-disable-line @typescript-eslint/no-explicit-any -- loose manifests edited by each mutant
-const entry = `node_modules/${SDK}`;
 
 /** The real manifests with one edit, as text. */
 function edit(change: (pkg: Json, lock: Json) => void): [string, string] {
@@ -25,20 +24,13 @@ const publicEntry = () => ({
 });
 
 describe("derive", () => {
-  it("removes exactly the SDK dependency and its lock entry, and nothing else", () => {
+  it("returns the manifests unchanged: the SDK is vendored source, so no @masra91 package is in them", () => {
     const out = derive(packageText, lockText);
-    const pkg = JSON.parse(out.packageText) as Json;
-    const lock = JSON.parse(out.lockText) as Json;
-    const before = JSON.parse(lockText) as Json;
+    expect(out).toEqual({ packageText, lockText });
     expect(out.packageText + out.lockText).not.toContain("@masra91");
-    expect(Object.keys(lock.packages)).toHaveLength(Object.keys(before.packages).length - 1);
-    delete before.packages[entry];
-    delete before.packages[""].dependencies[SDK];
-    expect(lock).toEqual(before);
-    expect(pkg.dependencies).toEqual(
-      (({ [SDK]: _sdk, ...rest }) => rest)(JSON.parse(packageText).dependencies),
+    expect(Object.keys(JSON.parse(lockText).packages).some((key) => key.includes("@masra91"))).toBe(
+      false,
     );
-    expect(pkg.devDependencies).toEqual(JSON.parse(packageText).devDependencies);
   });
 
   it.each<[string, (pkg: Json, lock: Json) => void, RegExp]>([
@@ -93,22 +85,15 @@ describe("derive", () => {
       /depends on @masra91/,
     ],
     [
-      "the SDK with dependencies",
-      (_p, l) => (l.packages[entry].dependencies = { zod: "^4" }),
-      /has dependencies/,
+      "the old private SDK as a dependency",
+      (p) => (p.dependencies[SDK] = "0.4.1"),
+      /dependencies names @masra91/,
     ],
     [
-      "the SDK entry from a public URL",
-      (_p, l) => (l.packages[entry].resolved = "https://registry.npmjs.org/x.tgz"),
-      /not the private package/,
+      "the old private SDK in the lock root",
+      (_p, l) => (l.packages[""].dependencies[SDK] = "0.4.1"),
+      /lock root names @masra91/,
     ],
-    ["no SDK lock entry", (_p, l) => delete l.packages[entry], /not the private package/],
-    [
-      "a lock root that disagrees",
-      (_p, l) => (l.packages[""].dependencies[SDK] = "9.9.9"),
-      /disagree/,
-    ],
-    ["no SDK in package.json", (p) => delete p.dependencies[SDK], /does not depend on the SDK/],
     [
       "the SDK also a devDependency",
       (p) => (p.devDependencies[SDK] = "0.4.1"),
@@ -271,13 +256,13 @@ describe("install (real git repository, fake npm)", () => {
     expect(sameBytes(cwd)).toBe(true);
   });
 
-  it("fails when the private SDK ended up in node_modules, even if npm said ok", () => {
+  it("fails when a @masra91 package ended up in node_modules, even if npm said ok", () => {
     const cwd = repo();
     const npm: Run = (_f, _a, o) => (
       mkdirSync(join(o.cwd, "node_modules", SDK), { recursive: true }),
       0
     );
-    expect(() => install({ cwd, env, run: runWith(npm) })).toThrow(/SDK is present/);
+    expect(() => install({ cwd, env, run: runWith(npm) })).toThrow(/@masra91 package is present/);
   });
 
   it("fails when anything left the manifests different from git (a tampered restore proof)", () => {

@@ -46,7 +46,6 @@
     "icons:build": "tsx scripts/build-icons.ts"
   },
   "dependencies": {
-    "@masra91/framebriar": "0.4.1",
     "@neondatabase/auth": "0.6.0-beta",
     "@neondatabase/serverless": "^1.2.0",
     "d3-geo": "^3.1.2",

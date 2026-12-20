@@ -93,7 +93,7 @@ test("reject drafts, closed, forked or moved targets, including base movement af
     assert.throws(() => checkLive(env, { ...pr, ...change }, base));
   assert.throws(() => checkLive(env, pr, { ...base, object: { sha: head } }));
 });
-test("reviewed inputs cover the entire npm configuration, both lockfiles and the SDK pin", () => {
+test("reviewed inputs cover the entire npm configuration, both lockfiles and the absence of any private SDK package", () => {
   const sha = execFileSync("git", ["rev-parse", "HEAD"], { encoding: "utf8" }).trim();
   assert.equal(treeInputs(sha), manifests);
   for (const name of files)
@@ -101,19 +101,28 @@ test("reviewed inputs cover the entire npm configuration, both lockfiles and the
       digest((path) => read(path) + (path === name ? " " : "")),
       manifests,
     );
+  // The SDK is vendored source now: no @masra91 package, in any form, may come back into a reviewed install.
   const key = "node_modules/@masra91/framebriar";
-  for (const change of [
-    { version: "0.4.2" },
-    { integrity: "sha512-" + "A".repeat(86) + "==" },
-    { resolved: "https://example.invalid/" },
-    { link: true },
+  assert.equal(JSON.parse(read("package-lock.json")).packages[key], undefined);
+  for (const entry of [
+    {
+      version: "0.4.1",
+      resolved: "https://npm.pkg.github.com/download/@masra91/framebriar/0.4.1/abc",
+    },
+    { version: "0.4.1", resolved: "https://registry.npmjs.org/@masra91/framebriar/-/x.tgz" },
+    { version: "0.4.1", link: true },
   ]) {
     const lock = JSON.parse(read("package-lock.json"));
-    Object.assign(lock.packages[key], change);
+    lock.packages[key] = { ...entry, integrity: "sha512-" + "A".repeat(86) + "==" };
     assert.throws(() =>
       digest((path) => (path === "package-lock.json" ? JSON.stringify(lock) : read(path))),
     );
   }
+  const withDependency = JSON.parse(read("package.json"));
+  withDependency.dependencies["@masra91/framebriar"] = "0.4.1";
+  assert.throws(() =>
+    digest((path) => (path === "package.json" ? JSON.stringify(withDependency) : read(path))),
+  );
   assert.throws(() => digest((path) => (path === "package.json" ? "{" : read(path))));
 });
 test("candidate dependency changes and nonregular file trees cannot reach an install", () => {

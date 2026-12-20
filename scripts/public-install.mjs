@@ -1,6 +1,6 @@
 // #455 stage 3a. Production's anonymous install: the deploy job holds no package credential, and Production never needs the private
-// SDK (next.config.ts stubs every feedback module). This installs from the public registry only:
-//   1. derive manifests without the ONE private dependency, rejecting anything else non-public or without an integrity hash;
+// SDK (next.config.ts stubs every feedback module; the SDK source is vendored in vendor/framebriar). This installs from the public registry only:
+//   1. check the manifests name no @masra91 package and every lock entry is public with an integrity hash;
 //   2. hide .npmrc (its scope route and token placeholder), run `npm ci --ignore-scripts` with no credential in the environment;
 //   3. ALWAYS restore the exact original bytes (npm may fail), then prove `git diff` is clean and the SDK was never installed.
 // Dependency-free (Node built-ins). Never reads, prints or forwards a token.
@@ -25,7 +25,11 @@ const jsonOf = (text, what) => {
   }
 };
 
-/** Manifest texts without exactly the SDK (root dependency line and its lock entry). Throws Reject on anything unexpected. */
+/**
+ * The manifests, unchanged, once proven public-only (#625; the SDK is now vendored source, so there is nothing private to remove).
+ * Throws Reject on anything unexpected: any @masra91 dependency, override or lock entry, or a lock entry not from the public
+ * registry with an integrity hash. Returns the exact input texts.
+ */
 export function derive(packageText, lockText) {
   const pkg = jsonOf(packageText, "package.json");
   const lock = jsonOf(lockText, "package-lock.json");
@@ -33,31 +37,21 @@ export function derive(packageText, lockText) {
     lock.lockfileVersion === 3 && lock.packages && typeof lock.packages === "object",
     "an npm lockfile v3 is required",
   );
-  for (const field of ["devDependencies", "optionalDependencies", "peerDependencies", "overrides"])
+  for (const field of [
+    "dependencies",
+    "devDependencies",
+    "optionalDependencies",
+    "peerDependencies",
+    "overrides",
+  ])
     need(
       !JSON.stringify(pkg[field] ?? {}).includes("@masra91"),
       `package.json ${field} names @masra91`,
     );
-  need(pkg.dependencies?.[SDK] !== undefined, "package.json does not depend on the SDK");
-  const root = lock.packages[""];
   need(
-    root?.dependencies?.[SDK] === pkg.dependencies[SDK],
-    "the lock root and package.json disagree about the SDK",
+    !JSON.stringify(lock.packages[""] ?? {}).includes("@masra91"),
+    "the lock root names @masra91",
   );
-  const entry = `node_modules/${SDK}`;
-  need(
-    lock.packages[entry]?.resolved?.startsWith("https://npm.pkg.github.com/"),
-    "the SDK lock entry is missing or not the private package",
-  );
-  need(
-    !lock.packages[entry].dependencies &&
-      !lock.packages[entry].optionalDependencies &&
-      !lock.packages[entry].peerDependencies,
-    "the SDK has dependencies; nothing but the SDK may be removed",
-  );
-  delete pkg.dependencies[SDK];
-  delete root.dependencies[SDK];
-  delete lock.packages[entry];
   for (const [path, item] of Object.entries(lock.packages)) {
     if (path === "") continue;
     need(!path.includes("@masra91"), `lock entry ${path} is another private package`);
@@ -78,10 +72,7 @@ export function derive(packageText, lockText) {
       `lock entry ${path} depends on @masra91`,
     );
   }
-  return {
-    packageText: `${JSON.stringify(pkg, null, 2)}\n`,
-    lockText: `${JSON.stringify(lock, null, 2)}\n`,
-  };
+  return { packageText, lockText };
 }
 
 // Only what npm needs to run. Everything else (tokens, DATABASE_URL*, OWNER_EMAIL_ALLOWLIST, SEED_*, GitHub and Vercel variables...) is
@@ -139,7 +130,10 @@ export function install({ cwd = process.cwd(), env = process.env, run = spawn } 
     run("git", ["diff", "--exit-code", "--", ...FILES], { cwd, env }) === 0,
     "the source manifests differ from git after the install",
   );
-  need(!existsSync(join(cwd, "node_modules", SDK)), "the private SDK is present in node_modules");
+  need(
+    !existsSync(join(cwd, "node_modules", "@masra91")),
+    "a @masra91 package is present in node_modules",
+  );
   need(status === 0, `npm ci failed (exit ${status})`);
   return 0;
 }

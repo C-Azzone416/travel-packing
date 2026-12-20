@@ -1,0 +1,53 @@
+{
+  "source": "https://github.com/masra91/framebriar",
+  "commit": "47e2f8e222804dc1d4c2d4d9b19cb1cdafde1cc4",
+  "branch": "main",
+  "license": "MIT (Copyright (c) 2026 Mason Allen)",
+  "licenseSource": [
+    "LICENSE",
+    "packages/sdk/LICENSE"
+  ],
+  "note": "Verbatim copies of MIT-licensed source files read from the pinned git commit via GitHub API. No published npm artifact was used.",
+  "role": "TEST-ONLY real-controller contract fixtures for src/test/fake-framebriar.test.ts. Never aliased, never imported by app code; storage/migration/protocol are second verbatim copies because the verbatim relative import layout needs them. Bundle-absence guards: src/tooling/build-markers.ts, src/tooling/framebriar-graph.test.ts.",
+  "files": {
+    "src/protocol.mjs": {
+      "gitBlob": "2dc366cdc93823d655349f2d5b4692712ee66c08",
+      "bytes": 15810,
+      "sha256": "1d9e434d4b5352fd002c4f2e0b75c120ed16a56f88cbe780c9d29ccec795f2ab"
+    },
+    "adapters/browser/storage.mjs": {
+      "gitBlob": "0c6a7bbe4c9b714133894ae714beed512ba78a5f",
+      "bytes": 3076,
+      "sha256": "a6f129a90f280f5d844f1753f20469cda91facdba272827a1f9be8632e8149e7"
+    },
+    "adapters/browser/migration.mjs": {
+      "gitBlob": "5d91d76af8ce17384b3bd4e5e67b4fe3252e2f28",
+      "bytes": 5761,
+      "sha256": "9bff25bd6df13e599a35738cfb001bb67a11facc5eb68385f33c1a7090c408ee"
+    },
+    "adapters/browser/feedback-runtime.mjs": {
+      "gitBlob": "ea052ee568f9b2e60154e1790283c207e8d8a1e4",
+      "bytes": 4448,
+      "sha256": "545652b1c34337c1718544010c6e1f598c0f453407ee8c44a8c02c0f6a2a84c7"
+    },
+    "adapters/browser/playtest-access.mjs": {
+      "gitBlob": "e35561f9ea4f5bb115d90335c9b966c0ddd50975",
+      "bytes": 18103,
+      "sha256": "8ed85b108e73c923c897a475495b56b65a9175fd57d7c78dc4fb9772d388065d"
+    },
+    "adapters/browser/enrollment-store.mjs": {
+      "gitBlob": "b019a05e25b66d1ed4fa45be641bcc34567406b5",
+      "bytes": 6844,
+      "sha256": "d3626ccb1c2e8250f9214fb353ccbb7ce2b741c406772dd0d34bd271e2dafabe"
+    },
+    "LICENSE": {
+      "gitBlob": "b2a12bf9fb6ae2726dea643edf7227c9ae953db2",
+      "bytes": 1068,
+      "sha256": "2ef7ca69fa9d6aefc4ec1082da8a2861f5cca578b8ac63f74a7f69592208feaf"
+    }
+  },
+  "credentialMarkers": {
+    "Playtest access unavailable": "adapters/browser/playtest-access.mjs",
+    "Enrollment storage unavailable": "adapters/browser/enrollment-store.mjs"
+  }
+}

@@ -43,7 +43,10 @@ describe("loadOutbox", () => {
     expect(sdk.queues).toEqual([{ scope: `acct-${KEY}` }]);
     expect(sdk.durable).toHaveBeenCalledTimes(1);
     const options = sdk.durable.mock.calls[0][0] as Record<string, unknown> & {
-      getToken: () => Promise<unknown>;
+      enrollment: {
+        enrollmentState: () => Promise<unknown>;
+        getTokenFor: (ref: string) => Promise<unknown>;
+      };
       queue: { scope: string };
       endpoint: string;
     };
@@ -53,7 +56,13 @@ describe("loadOutbox", () => {
     expect(options.gameId).toBe("travel-packing");
     // The SDK insists on an HTTPS endpoint with no credentials, but the injected transport never uses it, and there is no token to give.
     expect(new URL(options.endpoint).protocol).toBe("https:");
-    expect(await options.getToken()).toBeUndefined();
+    expect(options).not.toHaveProperty("getToken");
+    // One enrollment: the account's own scope. It never has a token, and it is never inactive (that would hold every report).
+    expect(await options.enrollment.enrollmentState()).toEqual({
+      active: true,
+      enrollmentRef: `acct-${KEY}`,
+    });
+    expect(await options.enrollment.getTokenFor(`acct-${KEY}`)).toBeUndefined();
   });
 
   it("refuses a key that is not the server's, so a database name cannot be forged", async () => {

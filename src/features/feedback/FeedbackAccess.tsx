@@ -15,6 +15,7 @@ import {
 import type { DurableFeedback, OutboxStatus } from "@masra91/framebriar/browser/durable-feedback";
 import type { PreparedFeedback } from "@masra91/framebriar/browser/local-export";
 import {
+  accountEnrollment,
   accountScope,
   deleteAccountOutbox,
   deleteLegacyDatabases,
@@ -219,7 +220,10 @@ export const loadOutbox: CreateOutbox = async ({ outboxKey, send, onReceipt }) =
     buildSha: feedbackBuildSha(process.env.NEXT_PUBLIC_BUILD_SHA),
     // Only validated by the SDK (HTTPS, no credentials); `send` below never uses it and no token exists to give.
     endpoint: `${PREVIEW_FEEDBACK_ORIGIN}${REPORTS_PATH}`,
-    getToken: async () => undefined,
+    // The SDK reads the account's enrollment through this narrow pair; the app has no browser credential, so there is never a token.
+    // The reference is the account's own database scope: reports saved before the SDK bound them (no reference stored) belong to
+    // that same account database, so they bind to it and nothing is moved, rebound across accounts or removed.
+    enrollment: accountEnrollment(outboxKey),
     queue: new OfflineQueue(accountScope(outboxKey)),
     send,
     onReceipt,
@@ -517,7 +521,16 @@ function EnabledFeedbackAccessProvider({
     const box = boxRef.current?.box;
     if (!box) return { ok: false, reason: "unavailable" };
     try {
-      const saved = await box.enqueue({ report: prepared.report, media: prepared.media, signal });
+      const key = boxRef.current?.key;
+      if (!key) return { ok: false, reason: "unavailable" };
+      const saved = await box.enqueue({
+        report: prepared.report,
+        media: prepared.media,
+        signal,
+        // This app adds no diagnostics to a report, so there is nothing for the SDK to include or leave out.
+        includeDiagnostics: false,
+        enrollmentRef: accountScope(key),
+      });
       return { ok: true, id: saved.id };
     } catch (error) {
       return saveFailure(error);
