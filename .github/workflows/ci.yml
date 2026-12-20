@@ -305,8 +305,8 @@ jobs:
       - name: Build the Preview output offline, as the deploy does
         run: npm run build:preview-output
 
-      - name: The Preview output carries the feedback UI, SDK and server code
-        run: npm run check:preview-feedback-in-build -- .vercel/output .next
+      - name: The Preview output carries no feedback UI, SDK or server code
+        run: npm run check:no-feedback-in-build -- .vercel/output .next
 
       # The Preview build resolves each e2e-only module to its stub (next.config.ts). A module imported by a path the swap does not
       # match would put the real one in this build, and only this check on THIS build shows it (the checks above ran on Production).

@@ -1,7 +1,9 @@
 # Framebriar: package access and the fake service (#127, #130)
 
-The stable Preview and exact local development origin can send feedback to the shared Framebriar service through its browser
-SDK, `@masra91/framebriar`. Production contains no feedback UI or browser SDK. The SDK is private, and this repository
+Exact local development (`http://localhost:8080`) and the synthetic e2e build can send feedback to the shared Framebriar service
+through its browser SDK, `@masra91/framebriar`. **No deployed build contains it**: Preview deliberately omits feedback UI, routes
+and SDK so it installs anonymously and SDK-free (#625), and Production contains none either until a separate Production feedback
+design lands. The SDK is private, and this repository
 consumes Mason's maintained `0.4.1` GitHub Package directly. It does not copy the package archive, Framebriar service, owner
 admin tooling, infrastructure, credentials, invitations or backend configuration into the repository. We consume the SDK and
 never change the service here. The contract remains the private source repository's `docs/general-feedback-v2.md` and
@@ -32,20 +34,21 @@ backend configuration to this repository.
 The shared Framebriar backend still owns its Azure Blob storage and the SDK continues to use the existing endpoint/protocol.
 This repository neither provisions nor configures Blob storage; runtime service access remains a separate operational setup.
 
-## Preview build and exact-origin boundary
+## Build and exact-origin boundary
 
-The real feature modules are compiled into Preview, `next dev` and the synthetic e2e build. `next.config.ts` replaces every
-app entry point (`FeedbackAccess`, `FeedbackReportHost`, `FeedbackNotice`, `FeedbackSettings`) with one inert module in Production
-and ordinary non-development builds, for both Turbopack and webpack. `npm run check:no-feedback-in-build` proves the UI plus
-the access, outbox and local-report SDK chunks are absent after both production builds;
-`npm run check:preview-feedback-in-build` proves they are present after either Preview build.
+The real feature modules are compiled into `next dev` and the synthetic e2e build only. `next.config.ts` replaces every
+app entry point (`FeedbackAccess`, `FeedbackReportHost`, `FeedbackNotice`, `FeedbackSettings`, and the server routes) with one
+inert module in every deployed build (`VERCEL_ENV` of `preview` or `production`, even with the e2e flag) and in ordinary
+non-development builds, for both Turbopack and webpack. `npm run check:no-feedback-in-build` proves the UI, the server
+enrollment code and the access, outbox and local-report SDK chunks (and the browser-credential modules) are absent after both
+production builds and after the offline Preview output (`.vercel/output .next`). There is no positive Preview check any more.
 
-Preview and development have a second, runtime boundary: the provider starts only when `window.location.origin` is exactly
-`https://travel-packing-preview.vercel.app` in a Preview build or `http://localhost:8080` in development. Start local work
-with `npm run dev -- --hostname localhost --port 8080`. A different host, scheme or port—including arbitrary Vercel Preview
-deployment URLs—shows no feedback UI and starts no access controller, IndexedDB outbox or network work. Production's
-compile-time replacement is the stronger boundary and its CSP does not allow the Framebriar origin. The stable Preview's CSP
-allows only the pinned service endpoint; Azure CORS independently allows only approved app origins.
+Development keeps a second, runtime boundary: the provider starts only when `window.location.origin` is exactly
+`http://localhost:8080`. Start local work with `npm run dev -- --hostname localhost --port 8080`. A different host, scheme or
+port shows no feedback UI and starts no access controller, IndexedDB outbox or network work. The public Preview bit
+(`NEXT_PUBLIC_FEEDBACK_PREVIEW_BUILD`) is fixed to `0` in every build, so the stable Preview origin can no longer enable it
+even if a feedback module were somehow bundled. A deployed build's CSP does not allow the Framebriar origin; Azure CORS
+independently allows only approved app origins.
 
 The e2e build is the sole exception to the port check. It contains the real SDK and talks, through the app's own server, to a
 synthetic fake service (see "The e2e upstream seam" below). `NEXT_PUBLIC_E2E_BUILD` is refused in every Vercel environment and
@@ -53,14 +56,14 @@ the e2e artifact is never deployed.
 
 ## Screenshots: the build switch
 
-Within Preview/local/e2e builds, **screenshot capture** has its own build-time choice,
+Within local/e2e builds, **screenshot capture** has its own build-time choice,
 `FEEDBACK_SCREENSHOTS`:
 
 | Build                                           | Framebriar UI/SDK | Capture code   |
 | ----------------------------------------------- | ----------------- | -------------- |
-| Stable Preview, exact local development, e2e    | Yes               | Yes by default |
-| Production                                      | **No**            | **No**         |
-| Preview/local/e2e with `FEEDBACK_SCREENSHOTS=0` | Yes               | No             |
+| Exact local development, e2e                    | Yes               | Yes by default |
+| Preview, Production                             | **No**            | **No**         |
+| Local/e2e with `FEEDBACK_SCREENSHOTS=0`         | Yes               | No             |
 
 When off, `next.config.ts` resolves `@/features/feedback/screenshot-capture` to `screenshot-capture.disabled.ts` (the same
 mechanism as the e2e-only modules, for both Turbopack and webpack), so the capture code is not in the bundle at all. Import the
@@ -104,8 +107,8 @@ never show or attach them; nothing is stored. At Send, `annotation-final.ts` mak
 the outbox: no picture (unticked: nothing is composited), the reviewed Blob untouched (no marks), or `annotation-composite.ts` draws the
 strokes (two rings under the ink, so they show on light and dark pictures) onto the natural-size image and exports a PNG. A result that is
 larger than 4,000,000 bytes (`screenshot-limit.ts`; exactly 4,000,000 is accepted, 4,000,001 is not) is refused with a recoverable message; it is never shrunk, cropped, sent
-without its marks or replaced. The feature is Preview-only like the rest of the feedback UI (the editor has a build marker, so the
-Production absence check covers it and the Preview positive check requires it).
+without its marks or replaced. The feature is local/e2e-only like the rest of the feedback UI (the editor has a build marker, so the
+absence check covers every deployed build).
 
 What a report may contain (`capture-policy.ts`): the person's notes, an optional screenshot, and approved codes and numbers only: the
 screen code (`trips`, `new-trip`, `trip`, `review`, `staples`, `other`; never the path), a viewport class, the input kind, the app
@@ -126,7 +129,7 @@ cyan. Known limitation, not new: WebKit (Playwright's, so very likely Safari on 
 scroll position, because the capture library's scroll offset is not honoured there; what is left out is unaffected, and the phone e2e
 uses a screen tall enough for the whole page.
 
-Screenshots follow the build switch above: ticked by default where the Preview/local/e2e build has them (the capture is taken before
+Screenshots follow the build switch above: ticked by default where the local/e2e build has them (the capture is taken before
 the sheet opens so the sheet is not in it). The capture uses `html-to-image` (MIT), imported only by the capture module, so it
 is absent from Production bundles.
 

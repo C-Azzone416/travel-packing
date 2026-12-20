@@ -1,8 +1,8 @@
 # Feedback to the developer (#127)
 
-At the stable Preview origin `https://travel-packing-preview.vercel.app` and exact local origin
-`http://localhost:8080`, people who have an invitation can send the developer a note and optional screenshot from inside the
-app. Arbitrary Vercel deployment URLs and Production contain no active feedback feature. This page explains what is captured,
+At the exact local origin `http://localhost:8080`, people who have an invitation can send the developer a note and optional
+screenshot from inside the app. Every deployed build (the stable Preview, arbitrary Vercel deployment URLs and Production)
+contains no feedback feature: Preview omits it on purpose, and Production feedback is a separate design. This page explains what is captured,
 what never is and how to check it. Developer setup (package access, build gates and the fake service used in tests) is in
 [framebriar.md](framebriar.md).
 
@@ -17,12 +17,12 @@ lists the rest under "Also sent".
 | Sent                                                                                                          | Never sent or captured                                                                                                                |
 | ------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------- |
 | The notes the person wrote (2,000 characters at most)                                                         | Passwords, sign-in codes, invitations, tokens                                                                                         |
-| A screenshot of the screen, **only in Preview/local/test builds**, ticked by default and removable per report | Email addresses; trip names, places, dates or ids in the report's own fields                                                          |
+| A screenshot of the screen, **only in local/test builds**, ticked by default and removable per report | Email addresses; trip names, places, dates or ids in the report's own fields                                                          |
 | The screen as a code: `trips`, `new-trip`, `trip`, `review`, `staples` or `other`                             | The address of the page (it contains a trip id)                                                                                       |
 | A viewport class (`phone`, `tablet`, `desktop`), the input kind, the app version, the capture time            | The signed-in address, an invitation, any password field, and anything on the sign-in and account screens (nothing is captured there) |
 
-- A screenshot shows what is on screen, including trip names and places. The sheet says so next to the tick box. Production
-  contains no Framebriar UI, SDK or screenshot code (see "Preview build and exact-origin boundary" in
+- A screenshot shows what is on screen, including trip names and places. The sheet says so next to the tick box. Deployed builds
+  contain no Framebriar UI, SDK or screenshot code (see "Build and exact-origin boundary" in
   [framebriar.md](framebriar.md)).
 - Telemetry is off. Nothing here collects performance or diagnostic data; adding it later needs its own decision and a disclosure line
   in Settings.
@@ -38,8 +38,8 @@ These steps belong to the owner of the Framebriar service and of this repository
 
 1. **Register the app:** `framebriar-admin games add travel-packing` (builds: any). Check status first; do not add a duplicate if it
    already exists.
-2. **Use only the two approved origins:** the app enables Framebriar at stable Preview
-   `https://travel-packing-preview.vercel.app` and exact local `http://localhost:8080`. Start local development with
+2. **Use only the two approved origins:** the app enables Framebriar only at exact local
+   `http://localhost:8080`. Start local development with
    `npm run dev -- --hostname localhost --port 8080`; `localhost` and `127.0.0.1` are different origins. The shared service
    already has both origins in its registry and Azure CORS. Leave every existing service origin and app unchanged. Arbitrary
    Vercel deployment URLs and Production remain disallowed.
@@ -73,11 +73,11 @@ These steps belong to the owner of the Framebriar service and of this repository
 ## Real delivery check (manual, with a separately approved real invitation)
 
 The automated tests use a fake service and never call the real one. If invitation creation is separately approved, check one
-real delivery from exact local origin `http://localhost:8080` or the stable Preview after its reviewed deployment. Never use
+real delivery from exact local origin `http://localhost:8080`. Never use
 Production or an arbitrary Vercel deployment URL, and use synthetic notes/screens only.
 
 1. The owner issues one invitation for `travel-packing` (step 4 above) and gives it to the person doing the check.
-2. Open the reviewed stable Preview, or start `npm run dev -- --hostname localhost --port 8080` and open
+2. Start `npm run dev -- --hostname localhost --port 8080` and open
    `http://localhost:8080`, then sign in with a synthetic test account. On Settings, paste the invitation and press Connect.
    Expect "Connected", an expiry date about 30 days away, and the field empty.
 3. On the Trips screen press Feedback. Expect the sheet with the screenshot ticked and a thumbnail. Write "Local delivery check",

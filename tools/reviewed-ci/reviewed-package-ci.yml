@@ -126,7 +126,7 @@ jobs:
               done
               npm ci --prefix tools/vercel-cli --ignore-scripts
               npm run build:preview-output
-              npm run check:preview-feedback-in-build -- .vercel/output .next
+              npm run check:no-feedback-in-build -- .vercel/output .next
               npm run check:no-e2e-in-build ;;
             phone|desktop)
               npm run build:e2e

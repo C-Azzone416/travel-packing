@@ -68,18 +68,10 @@ export function stepLines(workflow: string, namePrefix: string): string[] | null
   return out;
 }
 
-/** #455 stage 3a: Production's only install (anonymous, public registry, SDK-free) and Preview's honest refusal. Exactly as reviewed. */
+/** #455 stage 3a: the deploy's only install, for Preview and Production alike (anonymous, public registry, SDK-free, unconditional). Exactly as reviewed. */
 export const PUBLIC_INSTALL_STEP = [
-  "- name: Install without package credential (production)",
-  "if: env.TARGET == 'production'",
+  "- name: Install without package credential",
   "run: node scripts/public-install.mjs",
-];
-export const PREVIEW_REFUSAL_STEP = [
-  "- name: Preview needs the private SDK (fail closed)",
-  "if: env.TARGET == 'preview'",
-  "run: |",
-  'echo "::error::Preview needs the private Framebriar SDK, and this environment holds no package credential. Nothing was installed or deployed."',
-  "exit 1",
 ];
 
 /** The three steps that decide whether the stable alias moves, exactly as reviewed (#96). Any change is a deliberate edit here. */
@@ -237,12 +229,9 @@ export function checkDeployWorkflow(workflow: string): string[] {
   const at = (needle: string) => deployJob.indexOf(needle);
   if (
     at("scripts/public-install.mjs") < 0 ||
-    at("scripts/public-install.mjs") > at("Run install scripts without package credential") ||
-    at("Preview needs the private SDK") > at("Run install scripts without package credential")
+    at("scripts/public-install.mjs") > at("Run install scripts without package credential")
   )
-    problems.push(
-      "the anonymous install and the Preview refusal must run before any dependency script",
-    );
+    problems.push("the anonymous install must run before any dependency script");
   const installScripts = stepsOf(
     jobBody(workflow, "deploy") ?? "",
     "Run install scripts without package credential",
@@ -265,35 +254,26 @@ export function checkDeployWorkflow(workflow: string): string[] {
     );
   if (!/npx tsx scripts\/check-package-credentials\.ts/.test(buildStep))
     problems.push("vercel build must fail closed when a package credential is present");
-  const previewFeedback = stepsOf(
-    jobBody(workflow, "deploy") ?? "",
-    "Preview contains feedback UI and browser SDK",
-  );
-  if (
-    previewFeedback.length !== 1 ||
-    !/if:\s*env\.TARGET == 'preview'/.test(previewFeedback[0]) ||
-    !/run:\s*npm run check:preview-feedback-in-build -- \.vercel\/output \.next\s*$/m.test(
-      previewFeedback[0],
-    )
-  ) {
-    problems.push("the exact Vercel Preview artifact must prove feedback UI and SDK are present");
-  }
-  for (const [name, command, message] of [
+  // Feedback is absent from BOTH deployed targets, so its check is unconditional (no `if:`); screenshot capture stays Production's.
+  for (const [name, command, condition, message] of [
     [
-      "Production contains no feedback UI or browser SDK",
+      "Deploy contains no feedback UI or browser SDK",
       "check:no-feedback-in-build",
-      "the exact Vercel Production artifact must prove feedback UI and SDK are absent",
+      false,
+      "the exact Vercel artifact, Preview and Production alike, must prove feedback UI and SDK are absent",
     ],
     [
       "Production contains no screenshot capture",
       "check:no-capture-in-build",
+      true,
       "the exact Vercel Production artifact must prove screenshot capture is absent",
     ],
   ] as const) {
     const steps = stepsOf(jobBody(workflow, "deploy") ?? "", name);
     if (
       steps.length !== 1 ||
-      !/if:\s*env\.TARGET == 'production'/.test(steps[0]) ||
+      /^\s*if:/m.test(steps[0]) === !condition ||
+      (condition && !/if:\s*env\.TARGET == 'production'/.test(steps[0])) ||
       !new RegExp(
         `run: npm run ${command} -- \\.vercel/output${command === "check:no-feedback-in-build" ? " \\.next" : ""}\\s*$`,
         "m",
@@ -305,8 +285,7 @@ export function checkDeployWorkflow(workflow: string): string[] {
   const buildIndex = workflow.indexOf("      - name: Build\n");
   const deployIndex = workflow.indexOf("      - name: Deploy\n");
   for (const check of [
-    "Preview contains feedback UI and browser SDK",
-    "Production contains no feedback UI or browser SDK",
+    "Deploy contains no feedback UI or browser SDK",
     "Production contains no screenshot capture",
   ]) {
     const index = workflow.indexOf(`      - name: ${check}\n`);
@@ -409,8 +388,7 @@ export function checkDeployWorkflow(workflow: string): string[] {
     ["Production alias smoke test", PROD_SMOKE_STEP, "Production alias smoke test"],
     ["Smoke test", DEPLOY_SMOKE_STEP, "deployment smoke test"],
     ["Check the deploy environment", DEPLOY_ENV_STEP, "deployment environment check"],
-    ["Install without package credential", PUBLIC_INSTALL_STEP, "Production public install"],
-    ["Preview needs the private SDK", PREVIEW_REFUSAL_STEP, "Preview refusal"],
+    ["Install without package credential", PUBLIC_INSTALL_STEP, "public install"],
     ["Install the locked Vercel CLI", CLI_INSTALL_STEP, "locked Vercel CLI install"],
     ["Put the locked Vercel CLI on the PATH", CLI_PATH_STEP, "Vercel CLI PATH"],
     ["Delete superseded Preview deployments", CLEANUP_STEP, "Preview cleanup"],
@@ -919,9 +897,7 @@ export function checkCiWorkflow(workflow: string): string[] {
   // What the deploy scans is made and scanned here too, so a pull request cannot merge what the Preview deploy would refuse.
   const buildJob = body("build") ?? "";
   const offline = buildJob.indexOf("npm run build:preview-output");
-  const previewScan = buildJob.indexOf(
-    "npm run check:preview-feedback-in-build -- .vercel/output .next",
-  );
+  const previewScan = buildJob.indexOf("npm run check:no-feedback-in-build -- .vercel/output .next");
   if (
     !buildJob.includes("npm ci --prefix tools/vercel-cli --ignore-scripts") ||
     offline < 0 ||
@@ -929,7 +905,7 @@ export function checkCiWorkflow(workflow: string): string[] {
     offline < buildJob.indexOf("npm run build:webpack")
   ) {
     problems.push(
-      "the build job must make the Preview output offline with the locked Vercel CLI (after the production builds) and run check:preview-feedback-in-build on .vercel/output and .next",
+      "the build job must make the Preview output offline with the locked Vercel CLI (after the production builds) and run check:no-feedback-in-build on .vercel/output and .next",
     );
   }
   // The Preview build gets the e2e stubs too, and only a check on that build proves it (the production-build check does not).

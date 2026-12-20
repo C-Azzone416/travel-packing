@@ -76,19 +76,12 @@ jobs:
           node-version-file: .nvmrc
           package-manager-cache: false
 
-      # #455 stage 3a. No package credential reaches this job. Production never needs the private SDK (next.config.ts stubs every
-      # feedback module), so it installs anonymously from the public registry with manifests derived without the SDK; the helper then
-      # restores the exact source manifests and proves it (git diff, SDK absent) before anything builds. Preview needs the SDK and has
-      # no credential of its own, so it fails closed here.
-      - name: Install without package credential (production)
-        if: env.TARGET == 'production'
+      # #455 stage 3a. No package credential reaches this job. Neither Preview nor Production needs the private SDK (next.config.ts
+      # stubs every feedback module in any deployed build), so both install anonymously from the public registry with manifests
+      # derived without the SDK; the helper then restores the exact source manifests and proves it (git diff, SDK absent) before
+      # anything builds.
+      - name: Install without package credential
         run: node scripts/public-install.mjs
-
-      - name: Preview needs the private SDK (fail closed)
-        if: env.TARGET == 'preview'
-        run: |
-          echo "::error::Preview needs the private Framebriar SDK, and this environment holds no package credential. Nothing was installed or deployed."
-          exit 1
 
       # Dependency lifecycle scripts are untrusted install-time code. Run them only after the step-scoped package
       # credential is gone. The repo's own prepare script installs its local git hooks and is harmless on the runner.
@@ -165,12 +158,7 @@ jobs:
 
       # The output holds the browser files and function configuration; its server functions point at the compiled server files that
       # stay in `.next` (filePathMap). Server-side Framebriar code (#259) is therefore only visible there, so both are scanned.
-      - name: Preview contains feedback UI and browser SDK
-        if: env.TARGET == 'preview'
-        run: npm run check:preview-feedback-in-build -- .vercel/output .next
-
-      - name: Production contains no feedback UI or browser SDK
-        if: env.TARGET == 'production'
+      - name: Deploy contains no feedback UI or browser SDK
         run: npm run check:no-feedback-in-build -- .vercel/output .next
 
       - name: Production contains no screenshot capture

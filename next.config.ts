@@ -10,8 +10,10 @@ import { screenshotsEnabled } from "./src/tooling/feedback-screenshots";
 const e2eBuild = process.env.NEXT_PUBLIC_E2E_BUILD === "1";
 const previewBuild = process.env.VERCEL_ENV === "preview";
 const productionBuild = process.env.VERCEL_ENV === "production";
+// Preview deliberately omits feedback (the anonymous, SDK-free public install, #625): it is stubbed exactly like Production.
+// Production feedback is a separate design; until then only exact local development and synthetic e2e builds carry it.
 const feedbackBuild =
-  previewBuild || (!productionBuild && (process.env.NODE_ENV === "development" || e2eBuild));
+  !previewBuild && !productionBuild && (process.env.NODE_ENV === "development" || e2eBuild);
 
 export const E2E_ONLY_MODULES: readonly { specifier: string; stub: string }[] = [
   // The fake sign-in (#9).
@@ -25,11 +27,11 @@ export const E2E_ONLY_MODULES: readonly { specifier: string; stub: string }[] = 
   },
 ];
 
-// Framebriar is compiled into the stable Preview, exact local development and synthetic e2e builds. A Production or
-// ordinary non-development build replaces every app entry point with one inert module, so neither the UI nor the SDK's
-// dynamic imports can enter it. Preview still has a second exact-origin runtime gate: arbitrary Vercel deployment URLs
-// cannot start the controller. E2e routes every SDK request to its in-process fake service; Vercel is forbidden from
-// carrying the e2e flag by the deploy environment gate.
+// Framebriar is compiled into exact local development and synthetic e2e builds ONLY. Every deployed build (Preview and
+// Production, VERCEL_ENV set) and every ordinary non-development build replaces each app entry point with one inert module,
+// so neither the UI nor the SDK's dynamic imports can enter it, and the deploy installs without the private SDK. The
+// exact-origin runtime gate in availability.ts stays as a second line. E2e routes every SDK request to its in-process fake
+// service; Vercel is forbidden from carrying the e2e flag by the deploy environment gate.
 export const FEEDBACK_ONLY_MODULES: readonly { specifier: string; stub: string }[] = [
   {
     specifier: "@/features/feedback/account-closure-cleanup",
@@ -113,9 +115,9 @@ const nextConfig: NextConfig = {
   // 7 to 40 hex characters and the app turns anything else into null.
   env: {
     NEXT_PUBLIC_BUILD_SHA: process.env.VERCEL_GIT_COMMIT_SHA ?? process.env.GITHUB_SHA ?? "",
-    // Public build-mode bit, fixed here rather than trusted from a deployment setting. The browser combines it with the
-    // exact stable Preview origin before it loads the SDK or starts any outbox/network work.
-    NEXT_PUBLIC_FEEDBACK_PREVIEW_BUILD: previewBuild ? "1" : "0",
+    // Public build-mode bit, fixed here rather than trusted from a deployment setting. No deployed build carries feedback
+    // any more, so it is always "0": even a stray stable-Preview-origin check in availability.ts cannot enable the controller.
+    NEXT_PUBLIC_FEEDBACK_PREVIEW_BUILD: "0",
   },
   // Security headers on every route (#22). `next dev` is the only development run; builds are production.
   async headers() {

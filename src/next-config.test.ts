@@ -153,7 +153,7 @@ describe("next.config: test-only modules are compiled in only for e2e builds", (
   });
 });
 
-describe("next.config: Framebriar is compiled only for stable Preview, exact local development or synthetic e2e", () => {
+describe("next.config: Framebriar is compiled only for exact local development or synthetic e2e (never a deployed build)", () => {
   it("covers every app entry point with one inert Production stub", async () => {
     const { FEEDBACK_ONLY_MODULES } = await loadModule();
     expect(FEEDBACK_ONLY_MODULES.map(({ specifier, stub }) => [specifier, stub])).toEqual(
@@ -161,14 +161,27 @@ describe("next.config: Framebriar is compiled only for stable Preview, exact loc
     );
   });
 
-  it("keeps the real modules in a Preview build and fixes the public Preview bit", async () => {
-    vi.stubEnv("NEXT_PUBLIC_E2E_BUILD", "");
+  it.each([
+    ["without", ""],
+    ["with", "1"],
+  ])("stubs every Framebriar entry point in Preview, %s the e2e flag, and keeps the public Preview bit off", async (_label, e2e) => {
+    vi.stubEnv("NEXT_PUBLIC_E2E_BUILD", e2e);
+    vi.stubEnv("NODE_ENV", "development");
     vi.stubEnv("VERCEL_ENV", "preview");
     const { default: config } = await loadModule();
-    for (const [specifier] of FEEDBACK_MODULES) {
-      expect(config.turbopack?.resolveAlias).not.toHaveProperty(specifier);
+    expect(config.turbopack?.resolveAlias).toEqual(
+      expect.objectContaining(aliases(FEEDBACK_MODULES)),
+    );
+    expect(config.env?.NEXT_PUBLIC_FEEDBACK_PREVIEW_BUILD).toBe("0");
+  });
+
+  it("registers the webpack replacement for every Framebriar entry point in Preview", async () => {
+    vi.stubEnv("NEXT_PUBLIC_E2E_BUILD", "");
+    vi.stubEnv("VERCEL_ENV", "preview");
+    const { registered } = await runWebpack();
+    for (const [, specifier] of FEEDBACK_MODULES) {
+      expect(registered.some(({ pattern }) => pattern.test(specifier))).toBe(true);
     }
-    expect(config.env?.NEXT_PUBLIC_FEEDBACK_PREVIEW_BUILD).toBe("1");
   });
 
   it("stubs every Framebriar entry point in Production even if the e2e flag is present", async () => {

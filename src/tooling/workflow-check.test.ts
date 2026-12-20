@@ -154,33 +154,31 @@ describe("checkDeployWorkflow: each rule fails when its line is broken", () => {
       /only through scripts\/public-install\.mjs/,
     ],
     [
-      "the anonymous install runs for Preview too",
+      "the anonymous install is limited to Production again (Preview would be left without an install)",
       mutate(
-        "        if: env.TARGET == 'production'\n        run: node scripts/public-install.mjs",
-        "        run: node scripts/public-install.mjs",
+        "      - name: Install without package credential\n        run: node scripts/public-install.mjs",
+        "      - name: Install without package credential\n        if: env.TARGET == 'production'\n        run: node scripts/public-install.mjs",
       ),
-      /Production public install step must be exactly as reviewed/,
+      /public install step must be exactly as reviewed/,
     ],
     [
       "the anonymous install is removed",
-      mutate(/      - name: Install without package credential \(production\)\n.*\n.*\n\n/, ""),
-      /Production public install step must be exactly as reviewed/,
+      mutate(/      - name: Install without package credential\n.*\n\n/, ""),
+      /public install step must be exactly as reviewed/,
     ],
     [
-      "the Preview refusal stops failing",
-      mutate("          exit 1\n", "          exit 0\n"),
-      /Preview refusal step must be exactly as reviewed/,
-    ],
-    [
-      "the Preview refusal is removed",
-      mutate(/      - name: Preview needs the private SDK \(fail closed\)[\s\S]*?exit 1\n\n/, ""),
-      /Preview refusal step must be exactly as reviewed/,
+      "the Preview refusal comes back",
+      mutate(
+        "      - name: Install without package credential\n",
+        "      - name: Preview needs the private SDK (fail closed)\n        if: env.TARGET == 'preview'\n        run: exit 1\n\n      - name: Install without package credential\n",
+      ),
+      /Install without package credential|Preview/,
     ],
     [
       "dependency scripts run before the anonymous install",
       mutate(
-        "      - name: Install without package credential (production)",
-        "      - name: Run install scripts without package credential\n        run: npm rebuild esbuild unrs-resolver && node scripts/install-hooks.mjs\n\n      - name: Install without package credential (production)",
+        "      - name: Install without package credential\n",
+        "      - name: Run install scripts without package credential\n        run: npm rebuild esbuild unrs-resolver && node scripts/install-hooks.mjs\n\n      - name: Install without package credential\n",
       ),
       /must run before any dependency script/,
     ],
@@ -198,36 +196,36 @@ describe("checkDeployWorkflow: each rule fails when its line is broken", () => {
       /vercel build must fail closed when a package credential is present/,
     ],
     [
-      "the Preview check scanning only the output, which holds no server code",
-      mutate(
-        "run: npm run check:preview-feedback-in-build -- .vercel/output .next",
-        "run: npm run check:preview-feedback-in-build -- .vercel/output",
-      ),
-      /exact Vercel Preview artifact must prove feedback UI and SDK are present/,
-    ],
-    [
-      "the Production exclusion check scanning only the output",
+      "the feedback exclusion check scanning only the output, which holds no server code",
       mutate(
         "run: npm run check:no-feedback-in-build -- .vercel/output .next",
         "run: npm run check:no-feedback-in-build -- .vercel/output",
       ),
-      /exact Vercel Production artifact must prove feedback UI and SDK are absent/,
+      /Preview and Production alike, must prove feedback UI and SDK are absent/,
     ],
     [
-      "the exact Preview artifact check is removed",
+      "the feedback exclusion check is removed",
       mutate(
-        /      - name: Preview contains feedback UI and browser SDK\n        if: env\.TARGET == 'preview'\n        run: npm run check:preview-feedback-in-build -- \.vercel\/output \.next\n/,
+        /      - name: Deploy contains no feedback UI or browser SDK\n        run: npm run check:no-feedback-in-build -- \.vercel\/output \.next\n\n/,
         "",
       ),
-      /exact Vercel Preview artifact must prove feedback UI and SDK are present/,
+      /Preview and Production alike, must prove feedback UI and SDK are absent/,
     ],
     [
-      "the Production feedback exclusion check runs on Preview",
+      "the feedback exclusion check is limited to Production, so Preview is unchecked",
       mutate(
-        "      - name: Production contains no feedback UI or browser SDK\n        if: env.TARGET == 'production'",
-        "      - name: Production contains no feedback UI or browser SDK\n        if: env.TARGET == 'preview'",
+        "      - name: Deploy contains no feedback UI or browser SDK\n",
+        "      - name: Deploy contains no feedback UI or browser SDK\n        if: env.TARGET == 'production'\n",
       ),
-      /exact Vercel Production artifact must prove feedback UI and SDK are absent/,
+      /Preview and Production alike, must prove feedback UI and SDK are absent/,
+    ],
+    [
+      "the feedback exclusion check is replaced by the old Preview-positive check",
+      mutate(
+        "run: npm run check:no-feedback-in-build -- .vercel/output .next",
+        "run: npm run check:preview-feedback-in-build -- .vercel/output .next",
+      ),
+      /Preview and Production alike, must prove feedback UI and SDK are absent/,
     ],
     [
       "the Production capture exclusion check is weakened",
@@ -1142,15 +1140,15 @@ describe("checkCiWorkflow", () => {
     ],
     [
       "the build job makes the Preview output but never checks it",
-      inJob("build", "npm run check:preview-feedback-in-build -- .vercel/output .next", "true"),
+      inJob("build", "npm run check:no-feedback-in-build -- .vercel/output .next", "true"),
       /build job must make the Preview output offline/,
     ],
     [
       "the build job checks the Preview output without the server build directory",
       inJob(
         "build",
-        "npm run check:preview-feedback-in-build -- .vercel/output .next",
-        "npm run check:preview-feedback-in-build -- .vercel/output",
+        "npm run check:no-feedback-in-build -- .vercel/output .next",
+        "npm run check:no-feedback-in-build -- .vercel/output",
       ),
       /build job must make the Preview output offline/,
     ],

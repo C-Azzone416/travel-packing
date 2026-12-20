@@ -91,7 +91,7 @@ export const VERIFY_STEPS: readonly VerifyStep[] = [
   },
   {
     id: "check:no-feedback-in-build",
-    label: "No Preview feedback in the production build",
+    label: "No feedback in the production build",
     command: npm("check:no-feedback-in-build"),
     quick: false,
   },
@@ -116,7 +116,7 @@ export const VERIFY_STEPS: readonly VerifyStep[] = [
   },
   {
     id: "check:no-feedback-in-build",
-    label: "No Preview feedback in the webpack build",
+    label: "No feedback in the webpack build",
     command: npm("check:no-feedback-in-build"),
     quick: false,
   },
@@ -134,9 +134,9 @@ export const VERIFY_STEPS: readonly VerifyStep[] = [
     quick: false,
   },
   {
-    id: "check:preview-feedback-in-build",
-    label: "Preview output carries the feedback UI, SDK and server code",
-    command: [...npm("check:preview-feedback-in-build"), "--", ".vercel/output", ".next"],
+    id: "check:no-feedback-in-build",
+    label: "Preview output carries no feedback UI, SDK or server code",
+    command: [...npm("check:no-feedback-in-build"), "--", ".vercel/output", ".next"],
     quick: false,
   },
   {

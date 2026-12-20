@@ -2,7 +2,7 @@
 
 One redeemed Framebriar invitation belongs to one Packed Smart **account**, not to one browser. The signed-in account can send
 feedback from a phone and a computer, and after clearing browser storage, without another invitation, until Framebriar's fixed
-deadline or a revocation. A different account never inherits it. **Preview only**: Production has no Framebriar server path.
+deadline or a revocation. A different account never inherits it. **Local development and e2e only**: no deployed build (Preview or Production) has a Framebriar server path.
 
 This page is the server half. The browser half (the account-scoped outbox, the Settings UI, logout clearing) is #260. The API contract
 the browser builds against is the comment pinned on [#258](https://github.com/C-Azzone416/travel-packing/issues/258).
@@ -25,6 +25,10 @@ another account or key version does not open. The browser's local outbox is name
 generation: opaque, per account, never reused, and carrying no owner id or email.
 
 ## The key ring: `FRAMEBRIAR_CREDENTIAL_KEYS`
+
+> **Dormant while Preview omits feedback (option C, #625).** No deployed build contains the enrollment routes, so this secret is
+> currently unused by Preview. The deploy still passes it through as an optional secret (unchanged here); removing that injection
+> belongs to the separate Production feedback design. Nothing below needs doing until then.
 
 A **Preview-only** secret. Format (JSON, one line):
 
@@ -95,12 +99,12 @@ account redeem a new invitation.
   4.5 MB before they reach the app, so a large screenshot answers 413 even though the SDK allows 8 MiB: the real limit is part of the
   separately approved Preview check.
 - **Production**: the whole path is compiled out. `next.config.ts` resolves `@/server/feedback/runtime` to `runtime.disabled.ts` (four
-  handlers that answer 404) in every build that is not stable Preview, local development or the e2e build, and
-  `npm run check:no-feedback-in-build` fails a Production build that contains the marker `framebriar-enrollment-server`.
+  handlers that answer 404) in every build that is not local development or the e2e build (Preview included), and
+  `npm run check:no-feedback-in-build` fails any deployable build that contains the marker `framebriar-enrollment-server`.
   A Vercel build output (`.vercel/output`) holds the browser files and function configuration only: its server functions list compiled
   server files (`filePathMap`) that stay in `.next`. The deploy therefore scans **both** (`.vercel/output .next`), and so does the
   `build` CI job, which makes the same Preview output offline (`npm run build:preview-output`: the locked CLI, a placeholder project, no
-  token, no login) and runs `check:preview-feedback-in-build` on it, so a pull request cannot merge what the Preview deploy would refuse.
+  token, no login) and runs `check:no-feedback-in-build` on it, so a pull request cannot merge what the Preview deploy would refuse.
 
 ## Account deletion (follow-up, not wired here)
 
