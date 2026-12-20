@@ -1106,7 +1106,11 @@ describe("checkCiWorkflow", () => {
     ],
     [
       "the Production feedback exclusion check dropped everywhere",
-      inJob("build", /npm run check:no-feedback-in-build( -- \.vercel\/output \.next)?\n/g, "true\n"),
+      inJob(
+        "build",
+        /npm run check:no-feedback-in-build( -- \.vercel\/output \.next)?\n/g,
+        "true\n",
+      ),
       /build job is missing check:no-feedback-in-build/,
     ],
     [

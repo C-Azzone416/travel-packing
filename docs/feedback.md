@@ -14,12 +14,12 @@ privately. The app id and origins are public configuration and are written exact
 A report holds what the person typed and a few approved codes. The review sheet shows the notes and the screenshot (if any), and
 lists the rest under "Also sent".
 
-| Sent                                                                                                          | Never sent or captured                                                                                                                |
-| ------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------- |
-| The notes the person wrote (2,000 characters at most)                                                         | Passwords, sign-in codes, invitations, tokens                                                                                         |
+| Sent                                                                                                  | Never sent or captured                                                                                                                |
+| ----------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------- |
+| The notes the person wrote (2,000 characters at most)                                                 | Passwords, sign-in codes, invitations, tokens                                                                                         |
 | A screenshot of the screen, **only in local/test builds**, ticked by default and removable per report | Email addresses; trip names, places, dates or ids in the report's own fields                                                          |
-| The screen as a code: `trips`, `new-trip`, `trip`, `review`, `staples` or `other`                             | The address of the page (it contains a trip id)                                                                                       |
-| A viewport class (`phone`, `tablet`, `desktop`), the input kind, the app version, the capture time            | The signed-in address, an invitation, any password field, and anything on the sign-in and account screens (nothing is captured there) |
+| The screen as a code: `trips`, `new-trip`, `trip`, `review`, `staples` or `other`                     | The address of the page (it contains a trip id)                                                                                       |
+| A viewport class (`phone`, `tablet`, `desktop`), the input kind, the app version, the capture time    | The signed-in address, an invitation, any password field, and anything on the sign-in and account screens (nothing is captured there) |
 
 - A screenshot shows what is on screen, including trip names and places. The sheet says so next to the tick box. Deployed builds
   contain no Framebriar UI, SDK or screenshot code (see "Build and exact-origin boundary" in

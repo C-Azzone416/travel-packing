@@ -897,7 +897,9 @@ export function checkCiWorkflow(workflow: string): string[] {
   // What the deploy scans is made and scanned here too, so a pull request cannot merge what the Preview deploy would refuse.
   const buildJob = body("build") ?? "";
   const offline = buildJob.indexOf("npm run build:preview-output");
-  const previewScan = buildJob.indexOf("npm run check:no-feedback-in-build -- .vercel/output .next");
+  const previewScan = buildJob.indexOf(
+    "npm run check:no-feedback-in-build -- .vercel/output .next",
+  );
   if (
     !buildJob.includes("npm ci --prefix tools/vercel-cli --ignore-scripts") ||
     offline < 0 ||

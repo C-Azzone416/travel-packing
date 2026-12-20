@@ -59,11 +59,11 @@ the e2e artifact is never deployed.
 Within local/e2e builds, **screenshot capture** has its own build-time choice,
 `FEEDBACK_SCREENSHOTS`:
 
-| Build                                           | Framebriar UI/SDK | Capture code   |
-| ----------------------------------------------- | ----------------- | -------------- |
-| Exact local development, e2e                    | Yes               | Yes by default |
-| Preview, Production                             | **No**            | **No**         |
-| Local/e2e with `FEEDBACK_SCREENSHOTS=0`         | Yes               | No             |
+| Build                                   | Framebriar UI/SDK | Capture code   |
+| --------------------------------------- | ----------------- | -------------- |
+| Exact local development, e2e            | Yes               | Yes by default |
+| Preview, Production                     | **No**            | **No**         |
+| Local/e2e with `FEEDBACK_SCREENSHOTS=0` | Yes               | No             |
 
 When off, `next.config.ts` resolves `@/features/feedback/screenshot-capture` to `screenshot-capture.disabled.ts` (the same
 mechanism as the e2e-only modules, for both Turbopack and webpack), so the capture code is not in the bundle at all. Import the

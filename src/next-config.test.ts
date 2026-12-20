@@ -164,16 +164,19 @@ describe("next.config: Framebriar is compiled only for exact local development o
   it.each([
     ["without", ""],
     ["with", "1"],
-  ])("stubs every Framebriar entry point in Preview, %s the e2e flag, and keeps the public Preview bit off", async (_label, e2e) => {
-    vi.stubEnv("NEXT_PUBLIC_E2E_BUILD", e2e);
-    vi.stubEnv("NODE_ENV", "development");
-    vi.stubEnv("VERCEL_ENV", "preview");
-    const { default: config } = await loadModule();
-    expect(config.turbopack?.resolveAlias).toEqual(
-      expect.objectContaining(aliases(FEEDBACK_MODULES)),
-    );
-    expect(config.env?.NEXT_PUBLIC_FEEDBACK_PREVIEW_BUILD).toBe("0");
-  });
+  ])(
+    "stubs every Framebriar entry point in Preview, %s the e2e flag, and keeps the public Preview bit off",
+    async (_label, e2e) => {
+      vi.stubEnv("NEXT_PUBLIC_E2E_BUILD", e2e);
+      vi.stubEnv("NODE_ENV", "development");
+      vi.stubEnv("VERCEL_ENV", "preview");
+      const { default: config } = await loadModule();
+      expect(config.turbopack?.resolveAlias).toEqual(
+        expect.objectContaining(aliases(FEEDBACK_MODULES)),
+      );
+      expect(config.env?.NEXT_PUBLIC_FEEDBACK_PREVIEW_BUILD).toBe("0");
+    },
+  );
 
   it("registers the webpack replacement for every Framebriar entry point in Preview", async () => {
     vi.stubEnv("NEXT_PUBLIC_E2E_BUILD", "");
