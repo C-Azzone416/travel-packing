@@ -181,7 +181,7 @@ Three credentials stay separate and none is ever in the repository or in chat:
   `production` environment secret and the Vercel Production Sensitive Secret, as in
   [framebriar-enrollment.md](framebriar-enrollment.md). Preview keeps its own optional, separate ring.
 
-After the alias is proven to serve this run's deployment, the workflow may run the read-only runtime smoke
+After the alias is proven to serve this run's deployment, the Production deploy runs (step "Production feedback route smoke", never on Preview) the read-only runtime smoke
 `npx tsx scripts/smoke-production-feedback.ts https://packed-smart.vercel.app`: one anonymous `GET /api/feedback/enrollment`
 on the canonical origin that must answer the app's own `401` with exactly `{"v":1,"error":"UNAUTHENTICATED"}`. It fails on Vercel
 Authentication's 401 HTML, the dark `404` stub, a redirect, a `200`, other JSON, a cookie, a timeout or a network error; it
