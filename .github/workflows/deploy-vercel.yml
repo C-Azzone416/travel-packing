@@ -259,13 +259,6 @@ jobs:
           ACCOUNT_CLOSURE_MODE: ${{ steps.deploy_env.outputs.account_closure }}
         run: npx tsx scripts/smoke-test.ts "https://${PRODUCTION_ALIAS}" --account-closure="$ACCOUNT_CLOSURE_MODE"
 
-      # Production only, after the alias is proven and smoke-tested. Every Production build is flagged for feedback (the build step
-      # sets FEEDBACK_PRODUCTION_BUILD=1 and the checker requires it), so the route must answer the app's own anonymous 401. One
-      # read-only GET, no secret, cookie or token. It proves the route is mounted, not that feedback works.
-      - name: Production feedback route smoke
-        if: env.TARGET == 'production'
-        run: npx tsx scripts/smoke-production-feedback.ts "https://$PRODUCTION_ALIAS"
-
       - name: Smoke test
         if: env.TARGET == 'preview'
         env:

@@ -47,15 +47,15 @@ receives the read-only `PRODUCTION_PACKAGE_READ` secret (a `read:packages` token
 short-lived token with no repository scope); only that step is passed it, and the runner's memory stays inside the trusted, pinned, reviewed
 code boundary. **Preview** holds none and installs anonymously
 from the public registry through `scripts/public-install.mjs`: it derives manifests without the one private dependency (the SDK,
-which no deployed build contains; any other non-public URL or missing integrity hash is rejected), hides `.npmrc` only for
+which Preview does not contain; any other non-public URL or missing integrity hash is rejected), hides `.npmrc` only for
 `npm ci --ignore-scripts` with no credential in the environment, then always restores the exact original bytes and proves
 `git diff` is clean and `node_modules/@masra91` absent before anything builds. Preview omits feedback
 (next.config.ts stubs it exactly like Production), so its deploy no longer fails closed at install. The CI jobs that build with
 the SDK present are unchanged and still need the reviewed package credential; this change does not touch them. No CI secret is
 copied into `preview` or `production`.
 
-**Flagged Production builds in CI (feedback stage 2).** Production feedback is dark: the deploy does not set `FEEDBACK_PRODUCTION_BUILD=1`
-yet. The `build` job (SDK present, `reviewed-package-ci`) therefore keeps the unflagged Production builds, which must stay
+**Flagged Production builds in CI (feedback stage 2).** Every Production deploy build now sets `FEEDBACK_PRODUCTION_BUILD=1` (notes only, screenshots
+off), so the flagged build is what ships; this is not a claim that it works live. The `build` job (SDK present, `reviewed-package-ci`) therefore keeps the unflagged Production builds, which must stay
 feedback-free (`check:no-feedback-in-build`), and also builds Production flagged with both bundlers (`build:production-feedback`,
 `build:production-feedback:webpack`, screenshots off). Each flagged build must contain every Framebriar UI, server-route and SDK-chunk
 marker and no browser credential code (`check:production-feedback-in-build`), and still pass the capture, e2e-only and client-bundle

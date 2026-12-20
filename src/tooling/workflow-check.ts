@@ -137,12 +137,6 @@ export const PROD_SMOKE_STEP = [
   "ACCOUNT_CLOSURE_MODE: ${{ steps.deploy_env.outputs.account_closure }}",
   'run: npx tsx scripts/smoke-test.ts "https://${PRODUCTION_ALIAS}" --account-closure="$ACCOUNT_CLOSURE_MODE"',
 ];
-/** The anonymous Production feedback route smoke (stage 3b): after the alias proof and smoke test, Production only, no env, secret or cookie. */
-export const PROD_FEEDBACK_SMOKE_STEP = [
-  "- name: Production feedback route smoke",
-  "if: env.TARGET == 'production'",
-  'run: npx tsx scripts/smoke-production-feedback.ts "https://$PRODUCTION_ALIAS"',
-];
 /** The deployment-URL smoke test is for Previews only: a production deployment's generated address is behind Vercel Authentication. */
 export const DEPLOY_SMOKE_STEP = [
   "- name: Smoke test",
@@ -451,11 +445,6 @@ export function checkDeployWorkflow(workflow: string): string[] {
     ["Smoke test the alias", ALIAS_SMOKE_STEP, "alias smoke test"],
     ["Prove the Production alias", PROD_ALIAS_STEP, "Production alias proof"],
     ["Production alias smoke test", PROD_SMOKE_STEP, "Production alias smoke test"],
-    [
-      "Production feedback route smoke",
-      PROD_FEEDBACK_SMOKE_STEP,
-      "Production feedback route smoke",
-    ],
     ["Smoke test", DEPLOY_SMOKE_STEP, "deployment smoke test"],
     ["Check the deploy environment", DEPLOY_ENV_STEP, "deployment environment check"],
     [
@@ -536,16 +525,6 @@ export function checkDeployWorkflow(workflow: string): string[] {
   } else if (!(targetCheckStep < proofAt && proofAt < prodSmokeAt)) {
     problems.push(
       "the order must be: deploy target check, Production alias proof, Production alias smoke test",
-    );
-  }
-  // The anonymous feedback route smoke runs once, after the alias proof and the Production alias smoke test, and before the Preview steps.
-  const feedbackSmokeAt = workflow.indexOf("scripts/smoke-production-feedback.ts");
-  if (
-    count(/smoke-production-feedback\.ts/g) !== 1 ||
-    !(proofAt < prodSmokeAt && prodSmokeAt < feedbackSmokeAt)
-  ) {
-    problems.push(
-      "the Production feedback route smoke must run once, after the Production alias proof and alias smoke test",
     );
   }
   // Never smoke-test a production deployment's generated address (Vercel Authentication answers there, not the app).

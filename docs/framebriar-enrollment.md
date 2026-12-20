@@ -2,7 +2,7 @@
 
 One redeemed Framebriar invitation belongs to one Packed Smart **account**, not to one browser. The signed-in account can send
 feedback from a phone and a computer, and after clearing browser storage, without another invitation, until Framebriar's fixed
-deadline or a revocation. A different account never inherits it. **Local development and e2e only**: no deployed build (Preview or Production) has a Framebriar server path.
+deadline or a revocation. A different account never inherits it. **Local development, e2e and flagged Production only**: Preview and unflagged Production builds have no Framebriar server path; every Production deploy build is flagged. Not shown to work live until the owner's keys, the real SDK and a receipt exist.
 
 This page is the server half. The browser half (the account-scoped outbox, the Settings UI, logout clearing) is #260. The API contract
 the browser builds against is the comment pinned on [#258](https://github.com/C-Azzone416/travel-packing/issues/258).
@@ -26,10 +26,10 @@ generation: opaque, per account, never reused, and carrying no owner id or email
 
 ## The key ring: `FRAMEBRIAR_CREDENTIAL_KEYS`
 
-> **Preview omits feedback (option C, #625); Production carries it only in a build flagged `FEEDBACK_PRODUCTION_BUILD=1`.** No
+> **Preview omits feedback (option C, #625); every Production deploy build is flagged `FEEDBACK_PRODUCTION_BUILD=1` and carries it.** No
 > Preview build contains the enrollment routes, so the Preview ring is unused (optional, kept until a separate cleanup). A flagged
 > Production runtime reads `process.env.FRAMEBRIAR_CREDENTIAL_KEYS` (`src/server/feedback/enrollment-service.ts`). Production feedback
-> is dark until the deploy workflow sets the flag.
+> is notes only (screenshot capture off).
 
 A secret per environment, never shared between them. Format (JSON, one line):
 
@@ -105,8 +105,8 @@ account redeem a new invitation.
   `ready` only for a receipt with the same report id and game, and keeps no byte after delivery. Vercel rejects request bodies over about
   4.5 MB before they reach the app, so a large screenshot answers 413 even though the SDK allows 8 MiB: the real limit is part of the
   separately approved Preview check.
-- **Production**: the whole path is compiled out. `next.config.ts` resolves `@/server/feedback/runtime` to `runtime.disabled.ts` (four
-  handlers that answer 404) in every build that is not local development or the e2e build (Preview included), and
+- **Preview and unflagged Production**: the whole path is compiled out. `next.config.ts` resolves `@/server/feedback/runtime` to `runtime.disabled.ts` (four
+  handlers that answer 404) in every build that is not local development, the e2e build or a flagged Production build (Preview included), and
   `npm run check:no-feedback-in-build` fails any deployable build that contains the marker `framebriar-enrollment-server`.
   A Vercel build output (`.vercel/output`) holds the browser files and function configuration only: its server functions list compiled
   server files (`filePathMap`) that stay in `.next`. The deploy therefore scans **both** (`.vercel/output .next`), and so does the

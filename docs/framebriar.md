@@ -2,8 +2,9 @@
 
 Exact local development (`http://localhost:8080`) and the synthetic e2e build can send feedback to the shared Framebriar service
 through its browser SDK, `@masra91/framebriar`. **Preview contains none of it**: it deliberately omits feedback UI, routes
-and SDK so it installs anonymously and SDK-free (#625). **Production** contains feedback only in a build flagged
-`FEEDBACK_PRODUCTION_BUILD=1` (dark until the deploy workflow sets it), as **notes only, with no screenshot capture**. The SDK is private, and this repository
+and SDK so it installs anonymously and SDK-free (#625). **Every Production deploy build** is flagged `FEEDBACK_PRODUCTION_BUILD=1` and carries
+feedback as **notes only, with screenshot capture off** (`FEEDBACK_SCREENSHOTS=0`); the runtime honours it only at the canonical Production
+origin. This does not claim it works live: that needs the owner's keys, the real SDK and an actual receipt (see the end of this page). The SDK is private, and this repository
 consumes Mason's maintained `0.4.1` GitHub Package directly. It does not copy the package archive, Framebriar service, owner
 admin tooling, infrastructure, credentials, invitations or backend configuration into the repository. We consume the SDK and
 never change the service here. The contract remains the private source repository's `docs/general-feedback-v2.md` and
@@ -36,19 +37,20 @@ This repository neither provisions nor configures Blob storage; runtime service 
 
 ## Build and exact-origin boundary
 
-The real feature modules are compiled into `next dev` and the synthetic e2e build only. `next.config.ts` replaces every
+The real feature modules are compiled into `next dev`, the synthetic e2e build and a **flagged Production build**
+(`VERCEL_ENV=production` with `FEEDBACK_PRODUCTION_BUILD=1`, which every Production deploy sets). `next.config.ts` replaces every
 app entry point (`FeedbackAccess`, `FeedbackReportHost`, `FeedbackNotice`, `FeedbackSettings`, and the server routes) with one
-inert module in every deployed build (`VERCEL_ENV` of `preview` or `production`, even with the e2e flag) and in ordinary
-non-development builds, for both Turbopack and webpack. `npm run check:no-feedback-in-build` proves the UI, the server
-enrollment code and the access, outbox and local-report SDK chunks (and the browser-credential modules) are absent after both
-production builds and after the offline Preview output (`.vercel/output .next`). There is no positive Preview check any more.
+inert module in Preview (even with the e2e flag), in an unflagged Production build and in ordinary non-development builds, for both
+Turbopack and webpack. `npm run check:no-feedback-in-build` proves the UI, the server enrollment code and the access, outbox and
+local-report SDK chunks (and the browser-credential modules) are absent after the unflagged production builds and after the offline
+Preview output (`.vercel/output .next`); `npm run check:production-feedback-in-build` proves the opposite for the flagged builds
+(every marker present, no browser credential code). There is no positive Preview check.
 
 Development keeps a second, runtime boundary: the provider starts only when `window.location.origin` is exactly
 `http://localhost:8080`. Start local work with `npm run dev -- --hostname localhost --port 8080`. A different host, scheme or
 port shows no feedback UI and starts no access controller, IndexedDB outbox or network work. The public Preview bit
 (`NEXT_PUBLIC_FEEDBACK_PREVIEW_BUILD`) is fixed to `0` in every build, so the stable Preview origin can no longer enable it
-even if a feedback module were somehow bundled. A deployed build's CSP does not allow the Framebriar origin; Azure CORS
-independently allows only approved app origins.
+even if a feedback module were somehow bundled. Azure CORS independently allows only approved app origins.
 
 The e2e build is the sole exception to the port check. It contains the real SDK and talks, through the app's own server, to a
 synthetic fake service (see "The e2e upstream seam" below). `NEXT_PUBLIC_E2E_BUILD` is refused in every Vercel environment and
@@ -62,7 +64,8 @@ Within local/e2e builds, **screenshot capture** has its own build-time choice,
 | Build                                   | Framebriar UI/SDK | Capture code   |
 | --------------------------------------- | ----------------- | -------------- |
 | Exact local development, e2e            | Yes               | Yes by default |
-| Preview, Production                     | **No**            | **No**         |
+| Preview, unflagged Production           | **No**            | **No**         |
+| Flagged Production (every deploy)       | Yes (notes only)  | **No**         |
 | Local/e2e with `FEEDBACK_SCREENSHOTS=0` | Yes               | No             |
 
 When off, `next.config.ts` resolves `@/features/feedback/screenshot-capture` to `screenshot-capture.disabled.ts` (the same
@@ -107,8 +110,8 @@ never show or attach them; nothing is stored. At Send, `annotation-final.ts` mak
 the outbox: no picture (unticked: nothing is composited), the reviewed Blob untouched (no marks), or `annotation-composite.ts` draws the
 strokes (two rings under the ink, so they show on light and dark pictures) onto the natural-size image and exports a PNG. A result that is
 larger than 4,000,000 bytes (`screenshot-limit.ts`; exactly 4,000,000 is accepted, 4,000,001 is not) is refused with a recoverable message; it is never shrunk, cropped, sent
-without its marks or replaced. The feature is local/e2e-only like the rest of the feedback UI (the editor has a build marker, so the
-absence check covers every deployed build).
+without its marks or replaced. The editor is local/e2e-only (the editor has a build marker, so the
+absence check covers Preview and unflagged Production; the flagged Production build has screenshot capture off).
 
 What a report may contain (`capture-policy.ts`): the person's notes, an optional screenshot, and approved codes and numbers only: the
 screen code (`trips`, `new-trip`, `trip`, `review`, `staples`, `other`; never the path), a viewport class, the input kind, the app
@@ -184,13 +187,13 @@ Three credentials stay separate and none is ever in the repository or in chat:
   `production` environment secret and the Vercel Production Sensitive Secret, as in
   [framebriar-enrollment.md](framebriar-enrollment.md). Preview keeps its own optional, separate ring.
 
-After the alias is proven to serve this run's deployment, the Production deploy runs (step "Production feedback route smoke", never on Preview) the read-only runtime smoke
-`npx tsx scripts/smoke-production-feedback.ts https://packed-smart.vercel.app`: one anonymous `GET /api/feedback/enrollment`
-on the canonical origin that must answer the app's own `401` with exactly `{"v":1,"error":"UNAUTHENTICATED"}`. It fails on Vercel
-Authentication's 401 HTML, the dark `404` stub, a redirect, a `200`, other JSON, a cookie, a timeout or a network error; it
-sends no cookie or credential, retries nothing and reaches no upstream service. It proves the route is mounted and refuses
-anonymous callers. It does **not** prove feedback works.
+There is deliberately **no anonymous route smoke**: the auth proxy answers `/api` paths with its own 401 before the feedback route is
+reached, so such a check could not prove the route is mounted. The existing alias proof, basic alias smoke and the flagged-artifact
+gates stay; the proof that feedback works is the real post-deploy receipt below.
 
-Still separate and mandatory: the owner-only invitation and game check by Caroline and Bagel, and the actual post-deploy report
-plus acknowledgement receipt. An iPhone check after deploy is not a gate. The full SDK and browser end-to-end proof is deferred, not
-replaced by the unit tests here.
+**Post-deploy receipt procedure (mandatory, owner only: Caroline, with Bagel for the game side; no raw secrets, no database access):**
+after a Production deploy, the signed-in owner connects with a temporary invitation in Settings (owner-only invitation and game check),
+sends one synthetic notes-only report from `https://packed-smart.vercel.app`, and confirms "Received. Thank you." and that Bagel sees
+it for `travel-packing`. Afterwards disconnect through Settings and have Bagel confirm the access is revoked. An iPhone check after
+deploy is not a gate. Until that receipt exists, Production feedback is not shown to work; the full SDK and browser end-to-end proof is
+deferred, not replaced by unit tests.
