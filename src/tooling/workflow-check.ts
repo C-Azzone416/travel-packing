@@ -924,6 +924,10 @@ export function checkCiWorkflow(workflow: string): string[] {
     requireStep("build", needle, `the build job is missing ${needle.trim()}`);
   }
 
+  // The Preview-output scan above also names this check, so it must not stand in for the two production-build scans.
+  if ((buildJob.match(/npm run check:no-feedback-in-build\n/g) ?? []).length < 2)
+    problems.push("the build job must run check:no-feedback-in-build after both production builds");
+
   // The production builds never carry the e2e flag or hand anything on; the one e2e build does, to both e2e jobs.
   const build = body("build") ?? "";
   if (/NEXT_PUBLIC_E2E_BUILD|build:e2e|upload-artifact/.test(build))

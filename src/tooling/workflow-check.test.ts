@@ -167,14 +167,6 @@ describe("checkDeployWorkflow: each rule fails when its line is broken", () => {
       /public install step must be exactly as reviewed/,
     ],
     [
-      "the Preview refusal comes back",
-      mutate(
-        "      - name: Install without package credential\n",
-        "      - name: Preview needs the private SDK (fail closed)\n        if: env.TARGET == 'preview'\n        run: exit 1\n\n      - name: Install without package credential\n",
-      ),
-      /Install without package credential|Preview/,
-    ],
-    [
       "dependency scripts run before the anonymous install",
       mutate(
         "      - name: Install without package credential\n",
@@ -1110,6 +1102,11 @@ describe("checkCiWorkflow", () => {
     [
       "the Production feedback exclusion check dropped",
       inJob("build", /npm run check:no-feedback-in-build\n/g, "true\n"),
+      /build job must run check:no-feedback-in-build after both production builds/,
+    ],
+    [
+      "the Production feedback exclusion check dropped everywhere",
+      inJob("build", /npm run check:no-feedback-in-build( -- \.vercel\/output \.next)?\n/g, "true\n"),
       /build job is missing check:no-feedback-in-build/,
     ],
     [

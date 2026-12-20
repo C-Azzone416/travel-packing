@@ -179,7 +179,7 @@ describe("next.config: Framebriar is compiled only for exact local development o
     vi.stubEnv("NEXT_PUBLIC_E2E_BUILD", "");
     vi.stubEnv("VERCEL_ENV", "preview");
     const { registered } = await runWebpack();
-    for (const [, specifier] of FEEDBACK_MODULES) {
+    for (const [specifier] of FEEDBACK_MODULES) {
       expect(registered.some(({ pattern }) => pattern.test(specifier))).toBe(true);
     }
   });
@@ -233,11 +233,11 @@ describe("next.config: screenshot capture is compiled in only when screenshots a
     expect(registered).toEqual([]);
   });
 
-  it("keeps capture and feedback in a Preview build", async () => {
+  it("keeps the capture module, but stubs every feedback entry point that reaches it, in a Preview build", async () => {
     vi.stubEnv("NEXT_PUBLIC_E2E_BUILD", "1");
     vi.stubEnv("VERCEL_ENV", "preview");
     const { default: config } = await loadModule();
-    expect(config.turbopack?.resolveAlias).toEqual({});
+    expect(config.turbopack?.resolveAlias).toEqual(aliases(FEEDBACK_MODULES));
   });
 
   it.each([
