@@ -242,6 +242,10 @@ export function checkDeployEnv(
     if (closeAccount === "1") {
       problems.push("CLOSE_ACCOUNT_ENABLED must not be enabled in production");
     }
+    // The key ring is for the Vercel Production runtime only; the build must not hold it.
+    if (env.FRAMEBRIAR_CREDENTIAL_KEYS !== undefined) {
+      problems.push("FRAMEBRIAR_CREDENTIAL_KEYS must not be in the Production build environment");
+    }
     // Production proves it is looking at ITS database: both connection strings must be on PRODUCTION_DB_HOST.
     const prodHost = productionHost(productionDbHost);
     if (prodHost === "missing") {

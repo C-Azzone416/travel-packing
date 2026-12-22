@@ -2,9 +2,10 @@
 
 At the stable Preview origin `https://travel-packing-preview.vercel.app` and exact local origin
 `http://localhost:8080`, people who have an invitation can send the developer a note and optional screenshot from inside the
-app. Arbitrary Vercel deployment URLs and Production contain no active feedback feature. This page explains what is captured,
-what never is and how to check it. Developer setup (package access, build gates and the fake service used in tests) is in
-[framebriar.md](framebriar.md).
+app. A Production deploy through the reviewed workflow also carries feedback at `https://packed-smart.vercel.app`, as **notes
+only: no screenshot is captured or sent** (not yet shown to work live; see "Production" in [framebriar.md](framebriar.md)).
+Arbitrary Vercel deployment URLs have no active feedback feature. This page explains what is captured, what never is and how to
+check it. Developer setup (build gates and the fake service used in tests) is in [framebriar.md](framebriar.md).
 
 Nothing in this repository holds a token, an invitation or a credential. `<INVITATION>` below is a placeholder and must be shared
 privately. The app id and origins are public configuration and are written exactly.
@@ -22,8 +23,8 @@ lists the rest under "Also sent".
 | A viewport class (`phone`, `tablet`, `desktop`), the input kind, the app version, the capture time            | The signed-in address, an invitation, any password field, and anything on the sign-in and account screens (nothing is captured there) |
 
 - A screenshot shows what is on screen, including trip names and places. The sheet says so next to the tick box. Production
-  contains no Framebriar UI, SDK or screenshot code (see "Preview build and exact-origin boundary" in
-  [framebriar.md](framebriar.md)).
+  has no screenshot capture code at all, so its reports are notes and the codes above only (see "Screenshots: the build switch"
+  in [framebriar.md](framebriar.md)).
 - Telemetry is off. Nothing here collects performance or diagnostic data; adding it later needs its own decision and a disclosure line
   in Settings.
 - Capture is blocked on the sign-in, sign-up, verify, forgot-password, reset-password, finish-setup and access-denied screens, in the
@@ -38,11 +39,12 @@ These steps belong to the owner of the Framebriar service and of this repository
 
 1. **Register the app:** `framebriar-admin games add travel-packing` (builds: any). Check status first; do not add a duplicate if it
    already exists.
-2. **Use only the two approved origins:** the app enables Framebriar at stable Preview
+2. **Approved origins:** the app enables Framebriar at stable Preview
    `https://travel-packing-preview.vercel.app` and exact local `http://localhost:8080`. Start local development with
    `npm run dev -- --hostname localhost --port 8080`; `localhost` and `127.0.0.1` are different origins. The shared service
-   already has both origins in its registry and Azure CORS. Leave every existing service origin and app unchanged. Arbitrary
-   Vercel deployment URLs and Production remain disallowed.
+   already has both origins in its registry and Azure CORS. Leave every existing service origin and app unchanged. In Production the
+   browser talks only to this app's own routes and the server calls the service, so no new browser origin is assumed. Arbitrary
+   Vercel deployment URLs remain disallowed.
 3. **The SDK:** the browser SDK is MIT-licensed source vendored verbatim in `vendor/framebriar` (nothing to install, no package
    credential). Provenance, licence and update steps are in [framebriar.md](framebriar.md).
 4. **Let a person connect (separate approval required):** issue an invitation for the app, for example

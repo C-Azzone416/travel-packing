@@ -133,9 +133,10 @@ jobs:
           DATABASE_URL_UNPOOLED: ${{ secrets.DATABASE_URL_UNPOOLED }}
           OWNER_EMAIL_ALLOWLIST: ${{ secrets.OWNER_EMAIL_ALLOWLIST }}
           NEON_AUTH_COOKIE_SECRET: ${{ secrets.NEON_AUTH_COOKIE_SECRET }}
-          # Optional, Preview only (#259): seals the server-held Framebriar credentials. Absent or invalid never fails the deploy; the
-          # script leaves it out and account feedback enrollment stays unavailable. A production run never writes it.
-          FRAMEBRIAR_CREDENTIAL_KEYS: ${{ secrets.FRAMEBRIAR_CREDENTIAL_KEYS }}
+          # Seals the server-held Framebriar credentials (#259). Preview only, and optional: absent or invalid never fails the deploy and
+          # the script leaves it out. Production's ring lives only in Vercel Production, for the runtime: a production run is handed
+          # nothing here, and the script takes the pulled file's entry out before the build.
+          FRAMEBRIAR_CREDENTIAL_KEYS: ${{ needs.gate.outputs.target == 'preview' && secrets.FRAMEBRIAR_CREDENTIAL_KEYS || '' }}
         run: npx tsx scripts/inject-deploy-secrets.ts ".vercel/.env.${TARGET}.local"
 
       - name: Check the deploy environment (names only, no values)
@@ -150,7 +151,7 @@ jobs:
       - name: Build
         run: |
           npx tsx scripts/check-package-credentials.ts
-          if [ "$TARGET" = production ]; then VERCEL_ENV=production FEEDBACK_SCREENSHOTS=0 vercel build --prod; else vercel build; fi
+          if [ "$TARGET" = production ]; then VERCEL_ENV=production FEEDBACK_PRODUCTION_BUILD=1 FEEDBACK_SCREENSHOTS=0 vercel build --prod; else vercel build; fi
 
       # An output without server functions deploys "fine" and then answers every request with a 404; stop before uploading it.
       - name: The build output has server functions
@@ -168,13 +169,18 @@ jobs:
         if: env.TARGET == 'preview'
         run: npm run check:preview-feedback-in-build -- .vercel/output .next
 
-      - name: Production contains no feedback UI or browser SDK
+      - name: Production contains feedback UI and browser SDK, and no browser credential code
         if: env.TARGET == 'production'
-        run: npm run check:no-feedback-in-build -- .vercel/output .next
+        run: npm run check:production-feedback-in-build -- .vercel/output .next
 
       - name: Production contains no screenshot capture
         if: env.TARGET == 'production'
         run: npm run check:no-capture-in-build -- .vercel/output
+
+      # What the browser can download in the Production artifact holds no server secret, secret-shaped value or server-only code.
+      - name: Production client bundle holds no secret or server-only code
+        if: env.TARGET == 'production'
+        run: npm run check:client-bundle
 
       # The migrate and seed steps use the GitHub environment's secret, which the Vercel env check never sees. Prove it
       # points at the right database first: not production in a preview run, production in a production run.

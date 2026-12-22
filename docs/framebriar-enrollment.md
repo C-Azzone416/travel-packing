@@ -2,7 +2,7 @@
 
 One redeemed Framebriar invitation belongs to one Packed Smart **account**, not to one browser. The signed-in account can send
 feedback from a phone and a computer, and after clearing browser storage, without another invitation, until Framebriar's fixed
-deadline or a revocation. A different account never inherits it. **Preview only**: Production has no Framebriar server path.
+deadline or a revocation. A different account never inherits it. **Preview, local development, e2e and flagged Production only**: an unflagged Production build has no Framebriar server path.
 
 This page is the server half. The browser half (the account-scoped outbox, the Settings UI, logout clearing) is #260. The API contract
 the browser builds against is the comment pinned on [#258](https://github.com/C-Azzone416/travel-packing/issues/258).
@@ -26,7 +26,7 @@ generation: opaque, per account, never reused, and carrying no owner id or email
 
 ## The key ring: `FRAMEBRIAR_CREDENTIAL_KEYS`
 
-A **Preview-only** secret. Format (JSON, one line):
+A secret per environment, never shared between them. Format (JSON, one line):
 
 ```json
 { "current": "k1", "keys": { "k1": "<base64 of 32 random bytes>" } }
@@ -40,23 +40,22 @@ Every version in `keys` can open a row; only `current` seals. Up to 8 versions, 
 printf '{"current":"k1","keys":{"k1":"%s"}}' "$(openssl rand -base64 32)"
 ```
 
-**Where Caroline puts it** (the same value in both, as with the other secrets):
+**Where Caroline puts it.** Production gets its own newly generated ring, never a copy of Preview's. Within one environment both
+places hold the same value:
 
-1. Vercel project, environment **Preview** only, name `FRAMEBRIAR_CREDENTIAL_KEYS`, as a Secret.
-2. GitHub **environment `preview`**, secret `FRAMEBRIAR_CREDENTIAL_KEYS`. The deploy step "Inject deployment secrets" writes it into the
-   pulled env file (`vercel pull` cannot read a Vercel Secret), because the build bakes the function environment from that file.
+1. **Preview:** Vercel project, environment Preview, `FRAMEBRIAR_CREDENTIAL_KEYS` as a Secret; and GitHub environment `preview`.
+2. **Production:** Vercel project, environment Production only, as a Sensitive Secret. Only the running function reads it; it is
+   not stored in GitHub. The deploy removes the pulled entry before the build, and stops if `vercel pull` returned a readable
+   value (the variable is then not Sensitive). The build does not verify the ring: if it is missing or invalid, the enrollment
+   status is `unavailable` instead of `not-connected`.
 
-Never set it in Production or in the `production` GitHub environment; the injection script never writes it for a production run even
-if it is present.
-
-**Until it exists, or if it is invalid, the deploy still succeeds.** The injection step leaves the variable out, the routes answer
-`status: "unavailable"`, and feedback shows as unavailable on Preview. Nothing else in the app changes. The deploy log says which
-case it was (`FRAMEBRIAR_CREDENTIAL_KEYS injected | omitted | invalid`), never the value.
+**Preview:** without a valid ring the deploy still succeeds and feedback shows as unavailable. The deploy log says which case it was
+(`FRAMEBRIAR_CREDENTIAL_KEYS injected | omitted | invalid`), never the value.
 
 **Rotate:**
 
-1. Add a new version and make it current: `{"current":"k2","keys":{"k1":"…","k2":"<new>"}}`. Update both places and let a Preview deploy
-   finish. New seals use `k2`; each existing row is re-sealed under `k2` the next time that account's enrollment is used.
+1. Add a new version and make it current: `{"current":"k2","keys":{"k1":"…","k2":"<new>"}}`. Update both Preview places and let a Preview deploy
+   finish (Production: update its one Vercel variable and release). New seals use `k2`; each existing row is re-sealed under `k2` the next time that account's enrollment is used.
 2. Check what is left on `k1`: `select key_version, count(*) from framebriar_enrollments group by 1;`
 3. When nothing is on `k1` (or after 30 days, the longest an enrollment lives), remove `k1` from the ring.
 
@@ -94,9 +93,9 @@ account redeem a new invitation.
   `ready` only for a receipt with the same report id and game, and keeps no byte after delivery. Vercel rejects request bodies over about
   4.5 MB before they reach the app, so a large screenshot answers 413 even though the SDK allows 8 MiB: the real limit is part of the
   separately approved Preview check.
-- **Production**: the whole path is compiled out. `next.config.ts` resolves `@/server/feedback/runtime` to `runtime.disabled.ts` (four
+- **Unflagged Production**: the whole path is compiled out. `next.config.ts` resolves `@/server/feedback/runtime` to `runtime.disabled.ts` (four
   handlers that answer 404) in every build that is not stable Preview, local development or the e2e build, and
-  `npm run check:no-feedback-in-build` fails a Production build that contains the marker `framebriar-enrollment-server`.
+  `npm run check:no-feedback-in-build` fails an unflagged Production build that contains the marker `framebriar-enrollment-server`.
   A Vercel build output (`.vercel/output`) holds the browser files and function configuration only: its server functions list compiled
   server files (`filePathMap`) that stay in `.next`. The deploy therefore scans **both** (`.vercel/output .next`), and so does the
   `build` CI job, which makes the same Preview output offline (`npm run build:preview-output`: the locked CLI, a placeholder project, no

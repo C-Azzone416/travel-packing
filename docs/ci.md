@@ -48,7 +48,7 @@ install anonymously from the public registry through `scripts/public-install.mjs
 exactly: it rejects any `@masra91` dependency, override or lock entry, any non-public URL and any missing integrity hash, hides
 `.npmrc` only for `npm ci --ignore-scripts` with no credential in the environment, then always restores the exact original bytes and
 proves `git diff` is clean and `node_modules/@masra91` absent before anything builds. Preview keeps its real feedback; the
-Production negative scans are unchanged. No secret is copied into `preview` or `production`.
+Production artifact scans are described below. No secret is copied into `preview` or `production`.
 
 ### Node version
 
@@ -60,8 +60,7 @@ Each job's Node: `mode`, `bridge`, `checks`, `unit`, `build`, `e2e-build`, `e2e`
 runtime (`node24` for checkout, setup-node, cache, upload/download-artifact; `node20` for gitleaks-action), unrelated to `.nvmrc`.
 Whether a hosted runner actually offers that exact release is not proven by these files; it is verified on the first hosted run.
 
-**Flagged Production builds in CI (feedback stage 2).** Production feedback is dark: the deploy does not set `FEEDBACK_PRODUCTION_BUILD=1`
-yet. The `build` job (`reviewed-package-ci`; the SDK is vendored, so it installs without a package token) therefore keeps the unflagged Production builds, which must stay
+**Flagged Production builds in CI (feedback).** The Production deploy sets `FEEDBACK_PRODUCTION_BUILD=1`. The `build` job (`reviewed-package-ci`; the SDK is vendored, so it installs without a package token) therefore keeps the unflagged Production builds, which must stay
 feedback-free (`check:no-feedback-in-build`), and also builds Production flagged with both bundlers (`build:production-feedback`,
 `build:production-feedback:webpack`, screenshots off). Each flagged build must contain every Framebriar UI, server-route and SDK-chunk
 marker and no browser credential code (`check:production-feedback-in-build`), and still pass the capture, e2e-only and client-bundle

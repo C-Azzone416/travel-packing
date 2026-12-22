@@ -76,8 +76,10 @@ anonymously, with `node scripts/public-install.mjs` (one unconditional, checker-
 and feed `npm ci --ignore-scripts` from the public registry only; `.npmrc` is hidden just for that install, and the exact
 original `package.json`, `package-lock.json` and `.npmrc` are restored byte for byte even if npm fails, then `git diff` must be
 clean and `node_modules/@masra91` absent. A separate credential-free step runs the pinned `esbuild` and `unrs-resolver` lifecycle
-scripts. Preview keeps its real feedback UI (`check:preview-feedback-in-build` on the exact artifact) while Production still builds
-no feedback and its negative scans stay. `vercel build` skips dependency installation, and the production-capable
+scripts. Preview keeps its real feedback UI (`check:preview-feedback-in-build` on the exact artifact). Production builds with
+`FEEDBACK_PRODUCTION_BUILD=1 FEEDBACK_SCREENSHOTS=0`, must pass `check:production-feedback-in-build`, the no-capture check and
+the client-bundle scan on the exact artifact. Its `FRAMEBRIAR_CREDENTIAL_KEYS` ring lives only in Vercel Production, for the
+runtime ([framebriar-enrollment.md](framebriar-enrollment.md)); the run neither reads nor checks it. `vercel build` skips dependency installation, and the production-capable
 `VERCEL_TOKEN` is not exposed to install or build. Every job runs the Node in `.nvmrc` (an exact release, see
 [Node version](ci.md#node-version)); the Vercel runtime Node is a project setting this repo does not control.
 
@@ -162,7 +164,7 @@ Vercel project environment variables, per environment (Preview and Production ge
 | `CLOSE_ACCOUNT_ENABLED`      | exact `1` for the explicitly approved owner-only destructive Preview test | unset                 |
 | `LOCATION_PROVIDER`          | `open-meteo` (required)                                                   | unset or `open-meteo` |
 | `WEATHER_PROVIDER`           | `open-meteo`                                                              | `open-meteo`          |
-| `FRAMEBRIAR_CREDENTIAL_KEYS` | optional Secret, see [framebriar-enrollment.md](framebriar-enrollment.md) | never set             |
+| `FRAMEBRIAR_CREDENTIAL_KEYS` | optional Secret, see [framebriar-enrollment.md](framebriar-enrollment.md) | Sensitive, own ring   |
 
 Never set `NEXT_PUBLIC_E2E_BUILD`, `AUTH_E2E_*`, `E2E_DATABASE_URL` or `OPEN_METEO_GEOCODING_URL` in Vercel or GitHub. Never expose the
 production `DATABASE_URL` to the Preview environment. `CLOSE_ACCOUNT_ENABLED` remains absent from Production. Preview's explicit `1`

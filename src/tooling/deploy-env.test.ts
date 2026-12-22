@@ -27,6 +27,11 @@ const good = {
 };
 
 // A production environment: both connection strings on the production host.
+// A syntactically valid key ring (one key). Preview may hold one; a Production build must not.
+const KEY_RING = JSON.stringify({
+  current: "k1",
+  keys: { k1: Buffer.alloc(32, 9).toString("base64") },
+});
 const production = {
   ...good,
   DATABASE_URL: `postgres://u:p@${PROD_HOST.replace("ep-prod-1", "ep-prod-1-pooler")}/db`,
@@ -693,4 +698,28 @@ describe("scripts/check-deploy-env.ts reads both targets exactly as vercel build
       expect(result.stderr).toContain("DATABASE_URL is not set");
     },
   );
+});
+
+describe("checkDeployEnv: the Production key ring is runtime-only", () => {
+  it.each([
+    ["a valid ring", KEY_RING],
+    ["the redaction marker", "[SENSITIVE]"],
+    ["an empty entry", ""],
+  ])(
+    "fails Production when the build environment holds %s, naming the variable only",
+    (_, value) => {
+      expect(
+        checkDeployEnv(
+          "production",
+          { ...production, FRAMEBRIAR_CREDENTIAL_KEYS: value },
+          PROD_HOST,
+        ),
+      ).toEqual(["FRAMEBRIAR_CREDENTIAL_KEYS must not be in the Production build environment"]);
+    },
+  );
+
+  it("needs no ring for either target", () => {
+    expect(checkDeployEnv("production", production, PROD_HOST)).toEqual([]);
+    expect(checkDeployEnv("preview", good, PROD_HOST)).toEqual([]);
+  });
 });
