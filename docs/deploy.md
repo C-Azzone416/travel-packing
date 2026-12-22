@@ -294,9 +294,10 @@ schema from that moment, whether or not the new one is ever promoted. Before dis
 
 - Judge **every** migration in the release against the build that is live now (not against the previous commit on `main`): it must
   keep working, reads and writes.
-- Record that verdict together with the live deployment's id and release commit (the rollback target).
+- **MANDATORY: report to Scout BEFORE dispatch** that verdict together with the live deployment's id and release commit (the
+  rollback target), and record both on the release checklist. **Do not dispatch without it.**
 
-No step in the workflow checks this verdict.
+No step in the workflow checks this: it is a precondition on the person releasing, not a mechanical gate.
 
 ### What the run does
 
