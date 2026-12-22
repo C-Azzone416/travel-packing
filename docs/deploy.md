@@ -76,8 +76,10 @@ anonymously, with `node scripts/public-install.mjs` (one unconditional, checker-
 and feed `npm ci --ignore-scripts` from the public registry only; `.npmrc` is hidden just for that install, and the exact
 original `package.json`, `package-lock.json` and `.npmrc` are restored byte for byte even if npm fails, then `git diff` must be
 clean and `node_modules/@masra91` absent. A separate credential-free step runs the pinned `esbuild` and `unrs-resolver` lifecycle
-scripts. Preview keeps its real feedback UI (`check:preview-feedback-in-build` on the exact artifact) while Production still builds
-no feedback and its negative scans stay. `vercel build` skips dependency installation, and the production-capable
+scripts. Preview keeps its real feedback UI (`check:preview-feedback-in-build` on the exact artifact). Production builds with
+`FEEDBACK_PRODUCTION_BUILD=1 FEEDBACK_SCREENSHOTS=0`, must pass `check:production-feedback-in-build`, the no-capture check and
+the client-bundle scan on the exact artifact, and needs its own `FRAMEBRIAR_CREDENTIAL_KEYS` in the `production` environment
+and in Vercel Production ([framebriar-enrollment.md](framebriar-enrollment.md)). `vercel build` skips dependency installation, and the production-capable
 `VERCEL_TOKEN` is not exposed to install or build. Every job runs the Node in `.nvmrc` (an exact release, see
 [Node version](ci.md#node-version)); the Vercel runtime Node is a project setting this repo does not control.
 

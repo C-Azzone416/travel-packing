@@ -27,8 +27,14 @@ const good = {
 };
 
 // A production environment: both connection strings on the production host.
+// A syntactically valid key ring (one key). Production needs it; Preview does not.
+const KEY_RING = JSON.stringify({
+  current: "k1",
+  keys: { k1: Buffer.alloc(32, 9).toString("base64") },
+});
 const production = {
   ...good,
+  FRAMEBRIAR_CREDENTIAL_KEYS: KEY_RING,
   DATABASE_URL: `postgres://u:p@${PROD_HOST.replace("ep-prod-1", "ep-prod-1-pooler")}/db`,
   DATABASE_URL_UNPOOLED: `postgres://u:p@${PROD_HOST}/db`,
 };
@@ -482,7 +488,10 @@ describe("checkDeployEnv: Production receives the same strict secret validation"
       [`DATABASE_URL ${onProductionHost}`],
     ],
   ])("%s", (_name, env, expected) => {
-    expect(checkDeployEnv("production", env, PROD_HOST)).toEqual(expected);
+    // Production also needs its key ring (own tests below); the cases here are about everything else.
+    expect(
+      checkDeployEnv("production", { FRAMEBRIAR_CREDENTIAL_KEYS: KEY_RING, ...env }, PROD_HOST),
+    ).toEqual(expected);
   });
 
   it("rejects redacted Secrets for both targets", () => {
@@ -650,9 +659,10 @@ describe("scripts/check-deploy-env.ts reads both targets exactly as vercel build
     ["production", PROD_HOST],
     ["preview", "ep-prev-1.x.test"],
   ])("%s accepts ordinary assignments", (target, host) => {
+    const ring = target === "production" ? `\nFRAMEBRIAR_CREDENTIAL_KEYS="${KEY_RING}"` : "";
     const result = run(
       target,
-      envFile("", `postgres://u:p@${host}/db`, `postgres://u:p@${host}/db`),
+      `${envFile("", `postgres://u:p@${host}/db`, `postgres://u:p@${host}/db`)}${ring}`,
       PROD_HOST,
     );
     expect(result.status).toBe(0);
@@ -693,4 +703,32 @@ describe("scripts/check-deploy-env.ts reads both targets exactly as vercel build
       expect(result.stderr).toContain("DATABASE_URL is not set");
     },
   );
+});
+
+describe("checkDeployEnv: the Production key ring", () => {
+  it.each([
+    ["missing", undefined],
+    ["empty", ""],
+    ["not JSON", "k1:abc"],
+    ["a ring with a short key", JSON.stringify({ current: "k1", keys: { k1: "c2hvcnQ=" } })],
+    [
+      "a ring whose current key is absent",
+      JSON.stringify({ current: "k2", keys: { k1: "A".repeat(43) } }),
+    ],
+  ])("fails Production when it is %s, naming the variable only", (_name, value) => {
+    const problems = checkDeployEnv(
+      "production",
+      { ...production, FRAMEBRIAR_CREDENTIAL_KEYS: value },
+      PROD_HOST,
+    );
+    expect(problems).toEqual([
+      expect.stringContaining("FRAMEBRIAR_CREDENTIAL_KEYS is missing or not"),
+    ]);
+    if (value) expect(problems.join()).not.toContain(value);
+  });
+
+  it("accepts a one-key ring, and Preview needs none", () => {
+    expect(checkDeployEnv("production", production, PROD_HOST)).toEqual([]);
+    expect(checkDeployEnv("preview", good, PROD_HOST)).toEqual([]);
+  });
 });

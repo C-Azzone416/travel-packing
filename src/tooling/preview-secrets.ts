@@ -89,39 +89,38 @@ export function readBack(text: string): Env {
   return Object.fromEntries(INJECTED_SECRETS.map((name) => [name, parsed[name]]));
 }
 
-/** The Preview-only secret that seals server-held Framebriar credentials (#259). Optional: the deploy never depends on it. */
+/** The secret that seals server-held Framebriar credentials (#259): optional for Preview, REQUIRED for a Production deploy (scripts/inject-deploy-secrets.ts). */
 export const FRAMEBRIAR_KEYS_SECRET = "FRAMEBRIAR_CREDENTIAL_KEYS";
 
 export type OptionalKeysState =
   /** A valid key ring was written to the file. */
   | "injected"
-  /** Not set (the usual state until Caroline adds it), or this is not a Preview: the file carries none, enrollment is unavailable. */
+  /** Not set (the usual state until Caroline adds it): the file carries none, enrollment is unavailable. */
   | "omitted"
   /** Set but not a valid key ring, or not writable to the file: left out, enrollment is unavailable. The deploy goes on. */
   | "invalid";
 
 /**
- * Applies FRAMEBRIAR_CREDENTIAL_KEYS to the pulled env file after the required secrets. Unlike them it can never fail the deploy:
- * a missing, empty, malformed or unwritable ring is simply removed from the file (so the redaction marker `vercel pull` writes in
- * place of a Vercel Secret is never read as a ring), and enrollment fails closed at runtime. It is only ever written for Preview;
- * a Production file never carries it. Nothing returned here holds the value.
+ * Applies FRAMEBRIAR_CREDENTIAL_KEYS to the pulled env file after the required secrets. This function never throws: a missing, empty,
+ * malformed or unwritable ring is removed from the file (so the redaction marker `vercel pull` writes in place of a Vercel Secret is
+ * never read as a ring) and reported as "omitted" or "invalid". What that means is the caller's decision: Preview goes on (enrollment
+ * fails closed at runtime), Production refuses to build (a Production feedback build without a ring would ship a dead tab). The
+ * state names only; nothing returned here holds the value.
  */
 export function applyFramebriarKeys(
   fileText: string,
   env: Env,
-  target: "preview" | "production",
 ): { text: string; state: OptionalKeysState } {
   const eol = fileText.includes("\r\n") ? "\r\n" : "\n";
   const kept = fileText.split(/\r?\n/).filter((line) => !assigns(line, FRAMEBRIAR_KEYS_SECRET));
   while (kept.length > 0 && kept[kept.length - 1] === "") kept.pop();
   const value = env[FRAMEBRIAR_KEYS_SECRET];
   const provided = value !== undefined && value.trim() !== "";
-  const state: OptionalKeysState =
-    target !== "preview" || !provided
-      ? "omitted"
-      : parseKeyRing(value) && unwritable(value) === null
-        ? "injected"
-        : "invalid";
+  const state: OptionalKeysState = !provided
+    ? "omitted"
+    : parseKeyRing(value) && unwritable(value) === null
+      ? "injected"
+      : "invalid";
   if (state === "injected") kept.push(formatEnvLine(FRAMEBRIAR_KEYS_SECRET, value as string));
   return { text: `${kept.join(eol)}${eol}`, state };
 }

@@ -266,50 +266,46 @@ export function checkDeployWorkflow(workflow: string): string[] {
     );
   if (!/npx tsx scripts\/check-package-credentials\.ts/.test(buildStep))
     problems.push("vercel build must fail closed when a package credential is present");
-  const previewFeedback = stepsOf(
-    jobBody(workflow, "deploy") ?? "",
-    "Preview contains feedback UI and browser SDK",
-  );
-  if (
-    previewFeedback.length !== 1 ||
-    !/if:\s*env\.TARGET == 'preview'/.test(previewFeedback[0]) ||
-    !/run:\s*npm run check:preview-feedback-in-build -- \.vercel\/output \.next\s*$/m.test(
-      previewFeedback[0],
-    )
-  ) {
-    problems.push("the exact Vercel Preview artifact must prove feedback UI and SDK are present");
-  }
-  for (const [name, command, message] of [
+  // Each deployed target is held to its own artifact check, on the exact Vercel artifact, after the build and before the upload.
+  const scans = [
     [
-      "Production contains no feedback UI or browser SDK",
-      "check:no-feedback-in-build",
-      "the exact Vercel Production artifact must prove feedback UI and SDK are absent",
+      "Preview contains feedback UI and browser SDK",
+      "npm run check:preview-feedback-in-build -- \\.vercel/output \\.next",
+      "preview",
+      "the exact Vercel Preview artifact must prove feedback UI and SDK are present",
+    ],
+    [
+      "Production contains feedback UI and browser SDK, and no browser credential code",
+      "npm run check:production-feedback-in-build -- \\.vercel/output \\.next",
+      "production",
+      "the exact Vercel Production artifact must prove feedback UI and SDK are present and no browser credential code is",
     ],
     [
       "Production contains no screenshot capture",
-      "check:no-capture-in-build",
+      "npm run check:no-capture-in-build -- \\.vercel/output",
+      "production",
       "the exact Vercel Production artifact must prove screenshot capture is absent",
     ],
-  ] as const) {
+    [
+      "Production client bundle holds no secret or server-only code",
+      "npm run check:client-bundle",
+      "production",
+      "the Production client bundle must be scanned for secrets and server-only code",
+    ],
+  ] as const;
+  for (const [name, command, target, message] of scans) {
     const steps = stepsOf(jobBody(workflow, "deploy") ?? "", name);
     if (
       steps.length !== 1 ||
-      !/if:\s*env\.TARGET == 'production'/.test(steps[0]) ||
-      !new RegExp(
-        `run: npm run ${command} -- \\.vercel/output${command === "check:no-feedback-in-build" ? " \\.next" : ""}\\s*$`,
-        "m",
-      ).test(steps[0])
+      !new RegExp(`^\\s*if:\\s*env\\.TARGET == '${target}'\\s*$`, "m").test(steps[0]) ||
+      !new RegExp(`^\\s*run: ${command}\\s*$`, "m").test(steps[0])
     ) {
       problems.push(message);
     }
   }
   const buildIndex = workflow.indexOf("      - name: Build\n");
   const deployIndex = workflow.indexOf("      - name: Deploy\n");
-  for (const check of [
-    "Preview contains feedback UI and browser SDK",
-    "Production contains no feedback UI or browser SDK",
-    "Production contains no screenshot capture",
-  ]) {
+  for (const [check] of scans) {
     const index = workflow.indexOf(`      - name: ${check}\n`);
     if (!(index > buildIndex && index < deployIndex)) {
       problems.push(`${check} must run after build and before deploy`);
@@ -323,6 +319,17 @@ export function checkDeployWorkflow(workflow: string): string[] {
   // A production build never captures screenshots (#130): the switch is forced off on the build line itself.
   if (!/FEEDBACK_SCREENSHOTS=0 vercel build --prod/.test(workflow))
     problems.push("the production build must set FEEDBACK_SCREENSHOTS=0");
+  // It is also the ONLY deploy build that switches feedback on: repo-controlled, on the build line itself, never from a
+  // deployment setting (check-deploy-env refuses the flag in the pulled environment).
+  if (
+    !/VERCEL_ENV=production FEEDBACK_PRODUCTION_BUILD=1 FEEDBACK_SCREENSHOTS=0 vercel build --prod/.test(
+      workflow,
+    )
+  )
+    problems.push("the production build must set FEEDBACK_PRODUCTION_BUILD=1 on its build line");
+  const uncommented = workflow.replace(/^\s*#.*$/gm, "");
+  if ((uncommented.match(/FEEDBACK_PRODUCTION_BUILD/g) ?? []).length !== 1)
+    problems.push("only the production build line may set FEEDBACK_PRODUCTION_BUILD");
 
   // The gate decides the target and holds no secret and no environment.
   const gate = jobBody(workflow, "gate");

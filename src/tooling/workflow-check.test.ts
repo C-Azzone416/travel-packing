@@ -223,12 +223,12 @@ describe("checkDeployWorkflow: each rule fails when its line is broken", () => {
       /exact Vercel Preview artifact must prove feedback UI and SDK are present/,
     ],
     [
-      "the Production exclusion check scanning only the output",
+      "the Production check scanning only the output, which holds no server code",
       mutate(
-        "run: npm run check:no-feedback-in-build -- .vercel/output .next",
-        "run: npm run check:no-feedback-in-build -- .vercel/output",
+        "run: npm run check:production-feedback-in-build -- .vercel/output .next",
+        "run: npm run check:production-feedback-in-build -- .vercel/output",
       ),
-      /exact Vercel Production artifact must prove feedback UI and SDK are absent/,
+      /exact Vercel Production artifact must prove feedback UI and SDK are present/,
     ],
     [
       "the exact Preview artifact check is removed",
@@ -239,12 +239,38 @@ describe("checkDeployWorkflow: each rule fails when its line is broken", () => {
       /exact Vercel Preview artifact must prove feedback UI and SDK are present/,
     ],
     [
-      "the Production feedback exclusion check runs on Preview",
+      "the Production positive feedback check runs on Preview",
       mutate(
-        "      - name: Production contains no feedback UI or browser SDK\n        if: env.TARGET == 'production'",
-        "      - name: Production contains no feedback UI or browser SDK\n        if: env.TARGET == 'preview'",
+        "        if: env.TARGET == 'production'\n        run: npm run check:production-feedback-in-build",
+        "        if: env.TARGET == 'preview'\n        run: npm run check:production-feedback-in-build",
       ),
-      /exact Vercel Production artifact must prove feedback UI and SDK are absent/,
+      /Production artifact must prove feedback UI and SDK are present/,
+    ],
+    [
+      "the Production positive feedback check is replaced by the negative one",
+      mutate(
+        "run: npm run check:production-feedback-in-build -- .vercel/output .next",
+        "run: npm run check:no-feedback-in-build -- .vercel/output .next",
+      ),
+      /Production artifact must prove feedback UI and SDK are present/,
+    ],
+    [
+      "the Production client bundle scan is removed",
+      mutate(
+        /      - name: Production client bundle holds no secret or server-only code\n(?: {8}.*\n)+/,
+        "",
+      ),
+      /Production client bundle must be scanned/,
+    ],
+    [
+      "a production build that does not switch feedback on",
+      mutate("FEEDBACK_PRODUCTION_BUILD=1 FEEDBACK_SCREENSHOTS=0", "FEEDBACK_SCREENSHOTS=0"),
+      /production build must set FEEDBACK_PRODUCTION_BUILD=1/,
+    ],
+    [
+      "the Preview build also switches Production feedback on",
+      mutate("; else vercel build; fi", "; else FEEDBACK_PRODUCTION_BUILD=1 vercel build; fi"),
+      /only the production build line may set FEEDBACK_PRODUCTION_BUILD/,
     ],
     [
       "the Production capture exclusion check is weakened",
