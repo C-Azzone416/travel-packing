@@ -868,6 +868,23 @@ describe("checkCiWorkflow", () => {
     expect(changed).not.toBe(body);
     return ci.replace(body, changed);
   };
+  /** A mutant that deletes one check from ONE build's section (its step to the next build's step) of the real ci.yml. */
+  const inSection = (build: string, check: string): [string, string, RegExp] => {
+    const job = jobText("build");
+    const start = job.search(new RegExp(`^ +run: npm run ${build}\\s*$`, "m"));
+    expect(start).toBeGreaterThan(0);
+    const lineEnd = job.indexOf("\n", start) + 1;
+    const next = job.slice(lineEnd).search(/^ +run: npm run build[\w:-]*\s*$/m);
+    const end = next < 0 ? job.length : lineEnd + next;
+    const section = job.slice(start, end);
+    const changed = section.replace(new RegExp(`run: npm run ${check}\\n`), "run: true\n");
+    expect(changed).not.toBe(section);
+    return [
+      `${check} deleted from the ${build} section only`,
+      ci.replace(job, job.slice(0, start) + changed + job.slice(end)),
+      new RegExp(`the "${build}" build section must run ${check}`),
+    ];
+  };
   const jobText = (name: string) => {
     const start = ci.search(new RegExp(`^  ${name}:\\s*$`, "m"));
     expect(start).toBeGreaterThan(0);
@@ -1124,6 +1141,50 @@ describe("checkCiWorkflow", () => {
       inJob("build", "npm run build:webpack", "true"),
       /build job must run the webpack build/,
     ],
+    // Every check of every Production build, deleted from THAT build's section only (16 mutants): no other build's check may stand in.
+    ...(
+      [
+        ["build:production", "build:production-feedback"],
+        ["build:webpack", "build:production-feedback:webpack"],
+      ] as const
+    ).flatMap(([plain, flaggedBuild]) => [
+      ...[
+        "check:no-e2e-in-build",
+        "check:no-capture-in-build",
+        "check:no-feedback-in-build",
+        "check:client-bundle",
+      ].map((check) => inSection(plain, check)),
+      ...[
+        "check:production-feedback-in-build",
+        "check:no-capture-in-build",
+        "check:no-e2e-in-build",
+        "check:client-bundle",
+      ].map((check) => inSection(flaggedBuild, check)),
+    ]),
+    [
+      "the flagged Production build dropped",
+      inJob("build", "npm run build:production-feedback\n", "true\n"),
+      /build job must run exactly these builds, in order/,
+    ],
+    [
+      "the flagged webpack Production build dropped",
+      inJob("build", "npm run build:production-feedback:webpack\n", "true\n"),
+      /build job must run exactly these builds, in order/,
+    ],
+    [
+      "the positive feedback check dropped from the flagged builds",
+      inJob("build", /npm run check:production-feedback-in-build\n/g, "true\n"),
+      /"build:production-feedback" build section must run check:production-feedback-in-build/,
+    ],
+    [
+      "the flagged build made with the e2e flag",
+      inJob(
+        "build",
+        "        run: npm run build:production-feedback\n",
+        "        env:\n          NEXT_PUBLIC_E2E_BUILD: '1'\n        run: npm run build:production-feedback\n",
+      ),
+      /build job must build exactly like production/,
+    ],
     [
       "the production build made with the e2e flag",
       inJob(
@@ -1136,17 +1197,26 @@ describe("checkCiWorkflow", () => {
     [
       "the production-mode build replaced by a plain build",
       inJob("build", "npm run build:production\n", "npm run build\n"),
-      /build job is missing npm run build:production/,
+      /build job must run exactly these builds, in order/,
     ],
     [
       "the screenshot capture check dropped",
       inJob("build", /npm run check:no-capture-in-build\n/g, "true\n"),
-      /build job is missing check:no-capture-in-build/,
+      /"build:production" build section must run check:no-capture-in-build/,
     ],
     [
       "the Production feedback exclusion check dropped",
       inJob("build", /npm run check:no-feedback-in-build\n/g, "true\n"),
-      /build job is missing check:no-feedback-in-build/,
+      /"build:production" build section must run check:no-feedback-in-build/,
+    ],
+    [
+      "the Production feedback exclusion check dropped everywhere",
+      inJob(
+        "build",
+        /npm run check:no-feedback-in-build( -- \.vercel\/output \.next)?\n/g,
+        "true\n",
+      ),
+      /"build:webpack" build section must run check:no-feedback-in-build/,
     ],
     [
       "the build job no longer makes the Preview output",
