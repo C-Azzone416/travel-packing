@@ -60,6 +60,14 @@ Each job's Node: `mode`, `bridge`, `checks`, `unit`, `build`, `e2e-build`, `e2e`
 runtime (`node24` for checkout, setup-node, cache, upload/download-artifact; `node20` for gitleaks-action), unrelated to `.nvmrc`.
 Whether a hosted runner actually offers that exact release is not proven by these files; it is verified on the first hosted run.
 
+**Flagged Production builds in CI (feedback stage 2).** Production feedback is dark: the deploy does not set `FEEDBACK_PRODUCTION_BUILD=1`
+yet. The `build` job (`reviewed-package-ci`; the SDK is vendored, so it installs without a package token) therefore keeps the unflagged Production builds, which must stay
+feedback-free (`check:no-feedback-in-build`), and also builds Production flagged with both bundlers (`build:production-feedback`,
+`build:production-feedback:webpack`, screenshots off). Each flagged build must contain every Framebriar UI, server-route and SDK-chunk
+marker and no browser credential code (`check:production-feedback-in-build`), and still pass the capture, e2e-only and client-bundle
+scans. They run before the Preview output, which replaces `.next` and stays last. The checker's own tests use synthetic marker text only;
+the proof that a real flagged artifact passes is this job's build of the vendored SDK.
+
 ### Activation checklist
 
 1. Independent QA, then security review of the exact head. A successful `develop` push can deploy Preview; keep the
