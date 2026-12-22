@@ -18,6 +18,8 @@ import {
 } from "./routes";
 
 const PREVIEW = "https://travel-packing-preview.vercel.app";
+const PRODUCTION = "https://packed-smart.vercel.app";
+const FLAG = "NEXT_PUBLIC_FEEDBACK_PRODUCTION_BUILD";
 const OWNER = {
   email: "owner@example.test",
   password: "synthetic-owner-password-canary-97Yx",
@@ -149,6 +151,13 @@ describe("the build gate", () => {
     [{ NODE_ENV: "development" }, true],
     [{ NEXT_PUBLIC_E2E_BUILD: "1" }, true],
     [{ VERCEL_ENV: "production" }, false],
+    [{ VERCEL_ENV: "production", [FLAG]: "0" }, false],
+    [{ VERCEL_ENV: "production", [FLAG]: "true" }, false],
+    [{ VERCEL_ENV: "production", [FLAG]: "1" }, true],
+    [{ [FLAG]: "1" }, false],
+    [{ VERCEL_ENV: "preview", [FLAG]: "1" }, false],
+    [{ NODE_ENV: "development", [FLAG]: "1" }, false],
+    [{ NEXT_PUBLIC_E2E_BUILD: "1", [FLAG]: "1" }, false],
     [{ VERCEL_ENV: "production", NEXT_PUBLIC_E2E_BUILD: "1", NODE_ENV: "development" }, false],
     [{ NODE_ENV: "production" }, false],
     [{}, false],
@@ -179,6 +188,23 @@ describe("the build gate", () => {
       "https://some-other-deployment.vercel.app",
     ]);
     expect(trustedOrigins(request, {})).toEqual([]);
+  });
+
+  it("trusts only the canonical Production origin, only in a flagged Production build", () => {
+    const request = new Request("https://packed-smart-abc123-team.vercel.app/api/feedback/reports");
+    expect(trustedOrigins(request, { VERCEL_ENV: "production", [FLAG]: "1" })).toEqual([
+      PRODUCTION,
+    ]);
+    expect(trustedOrigins(request, { VERCEL_ENV: "production" })).toEqual([]);
+    expect(trustedOrigins(request, { VERCEL_ENV: "production", [FLAG]: "0" })).toEqual([]);
+    expect(trustedOrigins(request, { [FLAG]: "1" })).toEqual([]);
+    // A Production-baked bundle run as Preview, local or e2e trusts nothing.
+    for (const env of [
+      { VERCEL_ENV: "preview", [FLAG]: "1" },
+      { NODE_ENV: "development", [FLAG]: "1" },
+      { NEXT_PUBLIC_E2E_BUILD: "1", [FLAG]: "1" },
+    ])
+      expect(trustedOrigins(request, env)).toEqual([]);
   });
 });
 

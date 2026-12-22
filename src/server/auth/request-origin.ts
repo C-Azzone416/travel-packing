@@ -12,6 +12,12 @@ import { RESET_PASSWORD_PATH } from "./public-paths";
 export const PREVIEW_ORIGIN = "https://travel-packing-preview.vercel.app";
 
 /**
+ * The one public Production address (the workflow's PRODUCTION_ALIAS holds the same host; a test keeps the two equal). Feedback in
+ * a flagged Production build (FEEDBACK_PRODUCTION_BUILD, off unless the deploy sets it) answers only this exact origin.
+ */
+export const PRODUCTION_ORIGIN = "https://packed-smart.vercel.app";
+
+/**
  * The stable address to name in the "Didn't get it?" hint: the Preview's, only on the Preview (VERCEL_ENV), else null. It is the
  * same for every visitor, so it says nothing about any address.
  */
