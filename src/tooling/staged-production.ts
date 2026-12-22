@@ -29,7 +29,7 @@ type Deployment = {
   readyState?: unknown;
   readySubstate?: unknown;
   target?: unknown;
-  meta?: { releaseSha?: unknown; releaseTree?: unknown } | null;
+  meta?: { releaseSha?: unknown; releaseTree?: unknown; githubCommitSha?: unknown } | null;
 } | null;
 
 const field = (value: unknown): string => (typeof value === "string" ? value : "");
@@ -83,7 +83,10 @@ export async function recordLive(access: Access, fetcher: typeof fetch = fetch):
   const found = await vercel.deployment(id);
   if (field(found?.id) !== id || found?.readyState !== "READY" || found?.target !== "production")
     throw new AliasError("the live deployment is not a READY Production deployment");
-  const sha = field(found?.meta?.releaseSha).trim().toLowerCase();
+  // Our own label, else the commit the CLI records from git: only to name the rollback target, never to verify a release.
+  const sha = field(found?.meta?.releaseSha || found?.meta?.githubCommitSha)
+    .trim()
+    .toLowerCase();
   return { id, releaseSha: FULL_SHA.test(sha) ? sha : "unlabelled" };
 }
 

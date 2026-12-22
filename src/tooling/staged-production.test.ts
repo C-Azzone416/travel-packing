@@ -79,6 +79,18 @@ describe("record", () => {
     expect(readOnly(vercel.calls)).toBe(true);
   });
 
+  it.each([
+    [{ githubCommitSha: TREE }, TREE],
+    [{ releaseSha: SHA, githubCommitSha: TREE }, SHA],
+    [{}, "unlabelled"],
+  ])("names the live release from %o", async (meta, sha) => {
+    const vercel = fakeVercel([aliasOn(OLD)], staged(), {
+      body: { id: OLD, readyState: "READY", target: "production", meta },
+    });
+    const result = await runStaged("record", base, vercel.fetcher);
+    expect(result.outputs).toEqual([`id=${OLD}`, `sha=${sha}`]);
+  });
+
   it.each<[string, Answer[], Answer]>([
     ["no deployment on the address", [aliasOn(undefined)], live],
     ["an empty id", [aliasOn("")], live],
