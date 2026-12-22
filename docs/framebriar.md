@@ -197,6 +197,14 @@ in Settings, sends one synthetic notes-only report from `https://packed-smart.ve
 it arrived for `travel-packing`, then disconnects in Settings. Until that receipt exists, Production feedback is not shown to work.
 There is no anonymous route smoke test: the auth proxy answers `/api` with its own 401 before the feedback route is reached.
 
-**Rollback:** an older, feedback-free build hides Settings' Disconnect while the account's enrollment row remains. Keep the key
-ring and the rows. Disconnect (or have the owner revoke) before a planned rollback; after an emergency rollback the enrollment
-stays held until a build with feedback returns or the owner revokes it with the service.
+**Rollback:** an older, feedback-free build hides Settings' Disconnect while the account's enrollment row, or a pending redemption
+row, remains. Revoking at the service stops the access but removes neither row, and either row still counts as a hold on account
+closure. Keep the key ring and the rows.
+
+- **Planned rollback:** first use Disconnect in Settings and confirm that it succeeded. It does not always erase at once: a pending
+  redemption can refuse it for up to 15 minutes, and it can fail while the service is unreachable.
+- **Emergency rollback:** Disconnect is unavailable until a build with feedback and its cleanup is restored. Then use that
+  Disconnect (with the service owner for anything it reports as not revoked). Do not delete rows in the database by hand, and do
+  not treat a service-side revocation as cleanup.
+
+Account closure cannot currently be enabled in Production (`check-deploy-env` refuses it); nothing here permits it.
