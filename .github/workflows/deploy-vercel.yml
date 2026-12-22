@@ -32,7 +32,7 @@ permissions:
 env:
   VERCEL_CLI_VERSION: 64.5.0 # pinned (never a moving tag)
   PREVIEW_ALIAS: travel-packing-preview.vercel.app # the one stable Preview address (also PREVIEW_ORIGIN in request-origin.ts)
-  PRODUCTION_ALIAS: packed-smart.vercel.app # the public Production address: smoke-tested only after it is proven to serve THIS deployment (#207)
+  PRODUCTION_ALIAS: packed-smart.vercel.app # the public Production address: CI only reads which deployment it serves, and never moves it
   VERCEL_ORG_ID: ${{ vars.VERCEL_ORG_ID }}
   VERCEL_PROJECT_ID: ${{ vars.VERCEL_PROJECT_ID }}
 
@@ -182,6 +182,16 @@ jobs:
         if: env.TARGET == 'production'
         run: npm run check:client-bundle
 
+      # ---- Production is staged, never promoted here -------------------------------------------------------------------
+      # What the public address serves now is the rollback target, and must still be it after staging. Read before the migration,
+      # so a run that cannot read it changes nothing.
+      - name: Record the live Production deployment
+        id: live
+        if: env.TARGET == 'production'
+        env:
+          VERCEL_TOKEN: ${{ secrets.VERCEL_TOKEN }}
+        run: npx tsx scripts/staged-production.ts record
+
       # The migrate and seed steps use the GitHub environment's secret, which the Vercel env check never sees. Prove it
       # points at the right database first: not production in a preview run, production in a production run.
       - name: Check the migration target
@@ -210,6 +220,7 @@ jobs:
 
       # Preview deploys name their target outright: without it Vercel assigns a project's FIRST deployment to production. The CLI's
       # own output (it prints which kind it made) is kept for the next step, which fails the run if the target is not the one meant.
+      # Production uses --skip-domain: the public address does not move.
       - name: Deploy
         id: deploy
         env:
@@ -218,35 +229,34 @@ jobs:
           log="$RUNNER_TEMP/deploy.log"
           status=0
           if [ "$TARGET" = production ]; then
-            url=$(vercel deploy --prebuilt --prod --meta releaseSha="$GITHUB_SHA" --token="$VERCEL_TOKEN" 2>"$log") || status=$?
+            tree=$(git rev-parse 'HEAD^{tree}')
+            echo "tree=$tree" >> "$GITHUB_OUTPUT"
+            url=$(vercel deploy --prebuilt --prod --skip-domain --meta releaseSha="$GITHUB_SHA" --meta releaseTree="$tree" --token="$VERCEL_TOKEN" 2>"$log") || status=$?
           else
             url=$(vercel deploy --prebuilt --target=preview --meta releaseSha="$GITHUB_SHA" --token="$VERCEL_TOKEN" 2>"$log") || status=$?
           fi
           cat "$log" >&2
           if [ "$status" -ne 0 ]; then exit "$status"; fi
           echo "url=$url" >> "$GITHUB_OUTPUT"
-          echo "Deployment: SUCCEEDED ($TARGET): $url. The checks after it (alias proof, smoke test) are reported on their own lines." >> "$GITHUB_STEP_SUMMARY"
+          echo "Deployment: SUCCEEDED ($TARGET): $url. The checks after it are reported on their own lines." >> "$GITHUB_STEP_SUMMARY"
 
       - name: Check the deployment landed in the right environment
         run: npx tsx scripts/check-deploy-target.ts "$TARGET" "$RUNNER_TEMP/deploy.log"
 
-      # ---- Production (#207) --------------------------------------------------------------------------------------------
-      # A production deployment's generated address is behind Vercel Authentication, so it is never smoke-tested: the public alias
-      # is. But a stale alias still answers 200 from the PREVIOUS release, so first prove it serves THIS deployment, from THIS
-      # commit (read-only Vercel REST calls; fails closed, and says so on its own summary line). The alias is smoke-tested without
-      # the bypass secret: production has none, and a Vercel Authentication answer is a failure there, never a pass.
-      - name: Prove the Production alias belongs to this deployment
-        if: env.TARGET == 'production'
+      # Production stops here: prove the public address did not move and the staged deployment is this commit, and report. CI
+      # makes no request to the staged app (it is behind Vercel Authentication): the owner checks it, then promotes it from the
+      # Vercel dashboard. This is the one step that also runs after a failure, once the live deployment was recorded, so a failed
+      # or unconfirmed deploy still proves the public address is unchanged.
+      - name: Verify the staged Production deployment and report
+        if: always() && env.TARGET == 'production' && steps.live.outputs.id != ''
         env:
           VERCEL_TOKEN: ${{ secrets.VERCEL_TOKEN }}
+          LIVE_BEFORE_ID: ${{ steps.live.outputs.id }}
+          LIVE_BEFORE_SHA: ${{ steps.live.outputs.sha }}
+          JOB_STATUS: ${{ job.status }}
           DEPLOY_URL: ${{ steps.deploy.outputs.url }}
-        run: npx tsx scripts/verify-production-alias.ts "$DEPLOY_URL" "$PRODUCTION_ALIAS"
-
-      - name: Production alias smoke test
-        if: env.TARGET == 'production'
-        env:
-          ACCOUNT_CLOSURE_MODE: ${{ steps.deploy_env.outputs.account_closure }}
-        run: npx tsx scripts/smoke-test.ts "https://${PRODUCTION_ALIAS}" --account-closure="$ACCOUNT_CLOSURE_MODE"
+          RELEASE_TREE: ${{ steps.deploy.outputs.tree }}
+        run: npx tsx scripts/staged-production.ts verify
 
       - name: Smoke test
         if: env.TARGET == 'preview'

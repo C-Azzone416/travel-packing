@@ -101,21 +101,49 @@ export const ALIAS_SMOKE_STEP = [
   "ACCOUNT_CLOSURE_MODE: ${{ steps.deploy_env.outputs.account_closure }}",
   'run: npx tsx scripts/smoke-test.ts "https://${PREVIEW_ALIAS}" --account-closure="$ACCOUNT_CLOSURE_MODE"',
 ];
-/** The Production steps (#207), exactly as reviewed: the alias is proven to be THIS deployment before it is smoke-tested, and the smoke test never gets the bypass secret. */
-export const PROD_ALIAS_STEP = [
-  "- name: Prove the Production alias belongs to this deployment",
+/** The Production release stages and stops (never promotes). These three steps are exactly as reviewed. */
+export const PROD_RECORD_STEP = [
+  "- name: Record the live Production deployment",
+  "id: live",
   "if: env.TARGET == 'production'",
   "env:",
   "VERCEL_TOKEN: ${{ secrets.VERCEL_TOKEN }}",
-  "DEPLOY_URL: ${{ steps.deploy.outputs.url }}",
-  'run: npx tsx scripts/verify-production-alias.ts "$DEPLOY_URL" "$PRODUCTION_ALIAS"',
+  "run: npx tsx scripts/staged-production.ts record",
 ];
-export const PROD_SMOKE_STEP = [
-  "- name: Production alias smoke test",
-  "if: env.TARGET == 'production'",
+export const DEPLOY_STEP = [
+  "- name: Deploy",
+  "id: deploy",
   "env:",
-  "ACCOUNT_CLOSURE_MODE: ${{ steps.deploy_env.outputs.account_closure }}",
-  'run: npx tsx scripts/smoke-test.ts "https://${PRODUCTION_ALIAS}" --account-closure="$ACCOUNT_CLOSURE_MODE"',
+  "VERCEL_TOKEN: ${{ secrets.VERCEL_TOKEN }}",
+  "run: |",
+  'log="$RUNNER_TEMP/deploy.log"',
+  "status=0",
+  'if [ "$TARGET" = production ]; then',
+  "tree=$(git rev-parse 'HEAD^{tree}')",
+  'echo "tree=$tree" >> "$GITHUB_OUTPUT"',
+  'url=$(vercel deploy --prebuilt --prod --skip-domain --meta releaseSha="$GITHUB_SHA" --meta releaseTree="$tree" --token="$VERCEL_TOKEN" 2>"$log") || status=$?',
+  "else",
+  'url=$(vercel deploy --prebuilt --target=preview --meta releaseSha="$GITHUB_SHA" --token="$VERCEL_TOKEN" 2>"$log") || status=$?',
+  "fi",
+  'cat "$log" >&2',
+  'if [ "$status" -ne 0 ]; then exit "$status"; fi',
+  'echo "url=$url" >> "$GITHUB_OUTPUT"',
+  'echo "Deployment: SUCCEEDED ($TARGET): $url. The checks after it are reported on their own lines." >> "$GITHUB_STEP_SUMMARY"',
+];
+/** The one step allowed to run after a failure: it only reads, and only once the live deployment was recorded. */
+const STAGED_VERIFY_IF =
+  "if: always() && env.TARGET == 'production' && steps.live.outputs.id != ''";
+export const PROD_VERIFY_STEP = [
+  "- name: Verify the staged Production deployment and report",
+  STAGED_VERIFY_IF,
+  "env:",
+  "VERCEL_TOKEN: ${{ secrets.VERCEL_TOKEN }}",
+  "LIVE_BEFORE_ID: ${{ steps.live.outputs.id }}",
+  "LIVE_BEFORE_SHA: ${{ steps.live.outputs.sha }}",
+  "JOB_STATUS: ${{ job.status }}",
+  "DEPLOY_URL: ${{ steps.deploy.outputs.url }}",
+  "RELEASE_TREE: ${{ steps.deploy.outputs.tree }}",
+  "run: npx tsx scripts/staged-production.ts verify",
 ];
 /** The deployment-URL smoke test is for Previews only: a production deployment's generated address is behind Vercel Authentication. */
 export const DEPLOY_SMOKE_STEP = [
@@ -370,11 +398,11 @@ export function checkDeployWorkflow(workflow: string): string[] {
     }
   }
 
-  // Secrets: the Vercel token only in the five steps that talk to Vercel (pull, deploy, assigning the Preview alias, tidying up old
-  // Previews, and the read-only proof of the Production alias); the database secret only in the deploy job.
-  if (count(/secrets\.VERCEL_TOKEN/g) !== 5)
+  // Secrets: the Vercel token only in the six steps that talk to Vercel (pull, deploy, assigning the Preview alias, tidying up old
+  // Previews, and the two read-only Production steps); the database secret only in the deploy job.
+  if (count(/secrets\.VERCEL_TOKEN/g) !== 6)
     problems.push(
-      "VERCEL_TOKEN must be read by exactly five steps (pull, deploy, the Preview alias, the Preview cleanup and the Production alias proof)",
+      "VERCEL_TOKEN must be read by exactly six steps (pull, deploy, the Preview alias, the Preview cleanup, the live record and the staged verification)",
     );
 
   // The stable Preview alias (#96): assigned only after a green deploy and smoke test, only for the develop head, only for a
@@ -416,8 +444,9 @@ export function checkDeployWorkflow(workflow: string): string[] {
     ["Is this run still the develop head?", ALIAS_HEAD_STEP, "develop head check"],
     ["Assign the stable Preview alias", ALIAS_SET_STEP, "alias assignment"],
     ["Smoke test the alias", ALIAS_SMOKE_STEP, "alias smoke test"],
-    ["Prove the Production alias", PROD_ALIAS_STEP, "Production alias proof"],
-    ["Production alias smoke test", PROD_SMOKE_STEP, "Production alias smoke test"],
+    ["Record the live Production deployment", PROD_RECORD_STEP, "live deployment record"],
+    ["Deploy", DEPLOY_STEP, "deploy"],
+    ["Verify the staged Production deployment", PROD_VERIFY_STEP, "staged verification"],
     ["Smoke test", DEPLOY_SMOKE_STEP, "deployment smoke test"],
     ["Check the deploy environment", DEPLOY_ENV_STEP, "deployment environment check"],
     ["Install without package credential", PUBLIC_INSTALL_STEP, "anonymous public install"],
@@ -440,7 +469,9 @@ export function checkDeployWorkflow(workflow: string): string[] {
     .split("\n")
     .filter((line) => !/^\s*#/.test(line))
     .join("\n");
-  if (/\b(always|failure|cancelled)\(\)|continue-on-error/.test(code)) {
+  if (
+    /\b(always|failure|cancelled)\(\)|continue-on-error/.test(code.replace(STAGED_VERIFY_IF, ""))
+  ) {
     problems.push(
       "no step may run after a failure or continue past one (the alias must not move then)",
     );
@@ -471,23 +502,34 @@ export function checkDeployWorkflow(workflow: string): string[] {
   if (!/^ {2}PREVIEW_ALIAS: travel-packing-preview\.vercel\.app\b/m.test(workflow)) {
     problems.push("PREVIEW_ALIAS must be travel-packing-preview.vercel.app");
   }
-  // Production (#207): the public alias is the smoke target, only after it is proven to serve this deployment and this commit.
+  // Production stages only. Nothing here may move the public address: no promote, rollback or alias call, by CLI or REST.
   if (!/^ {2}PRODUCTION_ALIAS: packed-smart\.vercel\.app\b/m.test(workflow)) {
     problems.push("PRODUCTION_ALIAS must be packed-smart.vercel.app");
   }
+  if (/\bvercel (promote|rollback|alias)\b|\/promote\b|\/rollback\b|api\.vercel\.com/.test(code)) {
+    problems.push("this workflow never promotes, rolls back or calls the Vercel API inline");
+  }
+  if (!/vercel deploy --prebuilt --prod --skip-domain /.test(code)) {
+    problems.push("a production deploy must be staged with --skip-domain");
+  }
   if (count(/--meta releaseSha="\$GITHUB_SHA"/g) !== 2) {
     problems.push(
-      'both deploys must label the deployment with the release commit (--meta releaseSha="$GITHUB_SHA"), which the alias proof matches',
+      'both deploys must label the deployment with the release commit (--meta releaseSha="$GITHUB_SHA")',
     );
   }
-  const targetCheckStep = workflow.indexOf("scripts/check-deploy-target.ts");
-  const proofAt = workflow.indexOf("scripts/verify-production-alias.ts");
-  const prodSmokeAt = workflow.indexOf('scripts/smoke-test.ts "https://${PRODUCTION_ALIAS}"');
-  if (count(/verify-production-alias\.ts/g) !== 1 || count(/PRODUCTION_ALIAS\}"/g) !== 1) {
-    problems.push("the Production alias is proven by one step and smoke-tested by one step");
-  } else if (!(targetCheckStep < proofAt && proofAt < prodSmokeAt)) {
+  const recordAt = workflow.indexOf("scripts/staged-production.ts record");
+  const stagedAt = workflow.indexOf("scripts/staged-production.ts verify");
+  if (
+    count(/scripts\/staged-production\.ts/g) !== 2 ||
+    !(
+      recordAt >= 0 &&
+      recordAt < workflow.indexOf("db:migrate:remote") &&
+      recordAt < workflow.indexOf("vercel deploy --prebuilt") &&
+      workflow.indexOf("scripts/check-deploy-target.ts") < stagedAt
+    )
+  ) {
     problems.push(
-      "the order must be: deploy target check, Production alias proof, Production alias smoke test",
+      "the order must be: live record, migration, staged deploy, deploy target check, staged verification",
     );
   }
   // Never smoke-test a production deployment's generated address (Vercel Authentication answers there, not the app).

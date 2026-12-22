@@ -192,7 +192,7 @@ No package credential is needed anywhere: the SDK is vendored source. The one ne
 `FRAMEBRIAR_CREDENTIAL_KEYS` ring in Vercel Production ([framebriar-enrollment.md](framebriar-enrollment.md)). The deploy does
 not check it, so nothing before the receipt below shows that the running app has a valid ring.
 
-After a Production deploy, the signed-in owner (with the Framebriar owner for the game side) connects with a temporary invitation
+After the owner promotes a staged release ([deploy.md](deploy.md), "Staged Production release"), the signed-in owner (with the Framebriar owner for the game side) connects with a temporary invitation
 in Settings, sends one synthetic notes-only report from `https://packed-smart.vercel.app`, confirms "Received. Thank you." and that
 it arrived for `travel-packing`, then disconnects in Settings. Until that receipt exists, Production feedback is not shown to work.
 There is no anonymous route smoke test: the auth proxy answers `/api` with its own 401 before the feedback route is reached.
