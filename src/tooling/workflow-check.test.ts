@@ -223,12 +223,12 @@ describe("checkDeployWorkflow: each rule fails when its line is broken", () => {
       /exact Vercel Preview artifact must prove feedback UI and SDK are present/,
     ],
     [
-      "the Production exclusion check scanning only the output",
+      "the Production check scanning only the output, which holds no server code",
       mutate(
-        "run: npm run check:no-feedback-in-build -- .vercel/output .next",
-        "run: npm run check:no-feedback-in-build -- .vercel/output",
+        "run: npm run check:production-feedback-in-build -- .vercel/output .next",
+        "run: npm run check:production-feedback-in-build -- .vercel/output",
       ),
-      /exact Vercel Production artifact must prove feedback UI and SDK are absent/,
+      /exact Vercel Production artifact must prove feedback UI and SDK are present/,
     ],
     [
       "the exact Preview artifact check is removed",
@@ -239,12 +239,38 @@ describe("checkDeployWorkflow: each rule fails when its line is broken", () => {
       /exact Vercel Preview artifact must prove feedback UI and SDK are present/,
     ],
     [
-      "the Production feedback exclusion check runs on Preview",
+      "the Production positive feedback check runs on Preview",
       mutate(
-        "      - name: Production contains no feedback UI or browser SDK\n        if: env.TARGET == 'production'",
-        "      - name: Production contains no feedback UI or browser SDK\n        if: env.TARGET == 'preview'",
+        "        if: env.TARGET == 'production'\n        run: npm run check:production-feedback-in-build",
+        "        if: env.TARGET == 'preview'\n        run: npm run check:production-feedback-in-build",
       ),
-      /exact Vercel Production artifact must prove feedback UI and SDK are absent/,
+      /Production artifact must prove feedback UI and SDK are present/,
+    ],
+    [
+      "the Production positive feedback check is replaced by the negative one",
+      mutate(
+        "run: npm run check:production-feedback-in-build -- .vercel/output .next",
+        "run: npm run check:no-feedback-in-build -- .vercel/output .next",
+      ),
+      /Production artifact must prove feedback UI and SDK are present/,
+    ],
+    [
+      "the Production client bundle scan is removed",
+      mutate(
+        /      - name: Production client bundle holds no secret or server-only code\n(?: {8}.*\n)+/,
+        "",
+      ),
+      /Production client bundle must be scanned/,
+    ],
+    [
+      "a production build that does not switch feedback on",
+      mutate("FEEDBACK_PRODUCTION_BUILD=1 FEEDBACK_SCREENSHOTS=0", "FEEDBACK_SCREENSHOTS=0"),
+      /production build must set FEEDBACK_PRODUCTION_BUILD=1/,
+    ],
+    [
+      "the Preview build also switches Production feedback on",
+      mutate("; else vercel build; fi", "; else FEEDBACK_PRODUCTION_BUILD=1 vercel build; fi"),
+      /only the production build line may set FEEDBACK_PRODUCTION_BUILD/,
     ],
     [
       "the Production capture exclusion check is weakened",
@@ -378,21 +404,27 @@ describe("checkDeployWorkflow: each rule fails when its line is broken", () => {
       ),
       /NEON_AUTH_COOKIE_SECRET must be injected from secrets|secrets\.\* only/,
     ],
-    [
-      "the Framebriar key ring read from a variable",
-      mutate(
-        "FRAMEBRIAR_CREDENTIAL_KEYS: ${{ secrets.FRAMEBRIAR_CREDENTIAL_KEYS }}",
-        "FRAMEBRIAR_CREDENTIAL_KEYS: ${{ vars.FRAMEBRIAR_CREDENTIAL_KEYS }}",
-      ),
-      /FRAMEBRIAR_CREDENTIAL_KEYS must be passed to the injection step from secrets|secrets\.\* only/,
-    ],
+    ...(
+      [
+        ["read from a variable", "${{ vars.FRAMEBRIAR_CREDENTIAL_KEYS }}"],
+        ["handed to every target", "${{ secrets.FRAMEBRIAR_CREDENTIAL_KEYS }}"],
+        [
+          "handed to production",
+          "${{ needs.gate.outputs.target == 'production' && secrets.FRAMEBRIAR_CREDENTIAL_KEYS || '' }}",
+        ],
+      ] as const
+    ).map(
+      ([what, value]) =>
+        [
+          `the Framebriar key ring ${what}`,
+          mutate(/FRAMEBRIAR_CREDENTIAL_KEYS: .*/, `FRAMEBRIAR_CREDENTIAL_KEYS: ${value}`),
+          /FRAMEBRIAR_CREDENTIAL_KEYS must be passed to the injection step for preview only/,
+        ] as [string, string, RegExp],
+    ),
     [
       "the Framebriar key ring dropped from the injection step",
-      mutate(
-        "          FRAMEBRIAR_CREDENTIAL_KEYS: ${{ secrets.FRAMEBRIAR_CREDENTIAL_KEYS }}\n",
-        "",
-      ),
-      /FRAMEBRIAR_CREDENTIAL_KEYS must be passed to the injection step from secrets/,
+      mutate(/ +FRAMEBRIAR_CREDENTIAL_KEYS: .*\n/, ""),
+      /FRAMEBRIAR_CREDENTIAL_KEYS must be passed to the injection step for preview only/,
     ],
     [
       "the Framebriar key ring read by another step",
@@ -496,46 +528,80 @@ describe("checkDeployWorkflow: each rule fails when its line is broken", () => {
       ),
       /alias smoke test step must be exactly as reviewed/,
     ],
-    // ---- Production smoke target (#207) ----
+    // ---- Production is staged and verified, never promoted ----
     [
-      "the Production alias proof removed",
-      mutate(
-        /      - name: Prove the Production alias belongs to this deployment[\s\S]*?\n\n(?=      - name: Production alias smoke test)/,
-        "",
-      ),
-      /exactly five steps|Production alias is proven by one step/,
+      "the live record removed",
+      mutate(/ {6}- name: Record the live Production deployment[\s\S]*?record\n\n/, ""),
+      /live deployment record step must be exactly as reviewed/,
     ],
     [
-      "the Production alias smoke test that may fail without stopping the run",
-      mutate(
-        'smoke-test.ts "https://${PRODUCTION_ALIAS}"',
-        'smoke-test.ts "https://${PRODUCTION_ALIAS}" || true',
-      ),
-      /Production alias smoke test step must be exactly as reviewed/,
+      "the live record allowed to fail",
+      mutate("staged-production.ts record", "staged-production.ts record || true"),
+      /live deployment record step must be exactly as reviewed/,
     ],
     [
-      "the Production alias smoke test given the bypass secret",
-      mutate(
-        "          ACCOUNT_CLOSURE_MODE: ${{ steps.deploy_env.outputs.account_closure }}\n        run:",
-        "          ACCOUNT_CLOSURE_MODE: ${{ steps.deploy_env.outputs.account_closure }}\n          VERCEL_AUTOMATION_BYPASS_SECRET: ${{ secrets.VERCEL_AUTOMATION_BYPASS_SECRET }}\n        run:",
-      ),
-      /Production alias smoke test step must be exactly as reviewed/,
+      "the live record moved after the migration",
+      (() => {
+        const step = / {6}- name: Record the live Production deployment[\s\S]*?record\n\n/;
+        return mutate(step, "").replace(
+          "      - name: Smoke test\n",
+          `${step.exec(deploy)?.[0]}      - name: Smoke test\n`,
+        );
+      })(),
+      /the order must be: live record, migration/,
     ],
     [
-      "the Production alias proof that ignores the deployment",
-      mutate(
-        'verify-production-alias.ts "$DEPLOY_URL" "$PRODUCTION_ALIAS"',
-        'verify-production-alias.ts "$PRODUCTION_ALIAS" "$PRODUCTION_ALIAS"',
-      ),
-      /Production alias proof step must be exactly as reviewed/,
+      "a deploy that runs after a failed live record",
+      mutate("        id: deploy\n", "        id: deploy\n        if: always()\n"),
+      /deploy step must be exactly as reviewed|no step may run after a failure/,
     ],
     [
-      "the Production alias proof with a different condition",
-      mutate(
-        "- name: Prove the Production alias belongs to this deployment\n        if: env.TARGET == 'production'",
-        "- name: Prove the Production alias belongs to this deployment\n        if: env.TARGET != 'preview'",
-      ),
-      /Production alias proof step must be exactly as reviewed/,
+      "a production deploy without --skip-domain",
+      mutate("--prod --skip-domain", "--prod"),
+      /must be staged with --skip-domain/,
+    ],
+    [
+      "the verification without its recorded-id guard",
+      mutate(" && steps.live.outputs.id != ''", ""),
+      /staged verification step must be exactly as reviewed/,
+    ],
+    [
+      "the verification that no longer runs after a failed deploy",
+      mutate("if: always() && env.TARGET", "if: env.TARGET"),
+      /staged verification step must be exactly as reviewed/,
+    ],
+    [
+      "the verification told the job succeeded",
+      mutate("JOB_STATUS: ${{ job.status }}", "JOB_STATUS: success"),
+      /staged verification step must be exactly as reviewed/,
+    ],
+    [
+      "the verification removed",
+      mutate(/ {6}- name: Verify the staged Production deployment[\s\S]*?verify\n\n/, ""),
+      /staged verification step must be exactly as reviewed/,
+    ],
+    ...[
+      'vercel promote "$DEPLOY_URL"',
+      "vercel rollback",
+      'vercel alias set "$DEPLOY_URL" "$PRODUCTION_ALIAS"',
+      "curl -X POST https://api.vercel.com/v10/projects/p/promote/d",
+    ].map(
+      (command) =>
+        [
+          `a step running ${command}`,
+          `${deploy.trimEnd()}\n      - name: Move live\n        run: ${command}\n`,
+          /never promotes, rolls back or calls the Vercel API inline/,
+        ] as [string, string, RegExp],
+    ),
+    [
+      "another Production alias",
+      mutate("PRODUCTION_ALIAS: packed-smart.vercel.app", "PRODUCTION_ALIAS: other.vercel.app"),
+      /PRODUCTION_ALIAS must be packed-smart\.vercel\.app/,
+    ],
+    [
+      "a production deploy that does not label the commit",
+      mutate('--skip-domain --meta releaseSha="$GITHUB_SHA"', "--skip-domain"),
+      /label the deployment with the release commit/,
     ],
     [
       "the deployment-URL smoke test running for Production (a protected generated address)",
@@ -544,21 +610,6 @@ describe("checkDeployWorkflow: each rule fails when its line is broken", () => {
         "      - name: Smoke test",
       ),
       /deployment smoke test step must be exactly as reviewed/,
-    ],
-    [
-      "the Production smoke target pointing at the generated address",
-      mutate('smoke-test.ts "https://${PRODUCTION_ALIAS}"', 'smoke-test.ts "$DEPLOY_URL"'),
-      /Production alias smoke test step must be exactly as reviewed|Production alias is proven by one step/,
-    ],
-    [
-      "another Production alias",
-      mutate("PRODUCTION_ALIAS: packed-smart.vercel.app", "PRODUCTION_ALIAS: other.vercel.app"),
-      /PRODUCTION_ALIAS must be packed-smart\.vercel\.app/,
-    ],
-    [
-      "a production deploy that does not label the commit",
-      mutate('--prod --meta releaseSha="$GITHUB_SHA"', "--prod"),
-      /label the deployment with the release commit/,
     ],
     [
       "a second step that moves the alias",
@@ -674,9 +725,9 @@ describe("checkDeployWorkflow: each rule fails when its line is broken", () => {
       /PREVIEW_ALIAS must be travel-packing-preview.vercel.app/,
     ],
     [
-      "a sixth Vercel token use",
+      "a seventh Vercel token use",
       `${deploy.trimEnd()}\n        X: \${{ secrets.VERCEL_TOKEN }}\n`,
-      /exactly five steps/,
+      /exactly six steps/,
     ],
     [
       "a preview deploy that leaves its target to Vercel",
@@ -727,7 +778,7 @@ describe("checkDeployWorkflow: each rule fails when its line is broken", () => {
       `${deploy.trimEnd()}\n        X: \${{ secrets.DATABASE_URL }}\n`,
       /secrets\.DATABASE_URL must be read only by the secret injection step/,
     ],
-    ["a sixth Vercel token use", `${deploy}\n# ${"secrets"}.VERCEL_TOKEN\n`, /exactly five steps/],
+    ["a seventh Vercel token use", `${deploy}\n# ${"secrets"}.VERCEL_TOKEN\n`, /exactly six steps/],
     ["the pooled URL", `${deploy}\n          DATABASE_URL: x\n`, /never the pooled/],
     [
       "no direct URL secret",

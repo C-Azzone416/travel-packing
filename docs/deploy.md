@@ -47,25 +47,19 @@ reviewed credential-isolation design; otherwise it will fail closed because depe
    seed, says so in the log and on the run summary page ("preview seed SKIPPED"), and the run carries on: see
    [First preview bootstrap](#first-preview-bootstrap). A set-but-invalid id fails the run with a message that does not
    repeat it. Production runs never reach this step, and the script refuses anything but `TARGET=preview` as well.
-6. `vercel deploy --prebuilt` (a preview names its target with `--target=preview`: Vercel assigns a project's **first** deployment to
+6. `vercel deploy --prebuilt` (Production adds `--prod --skip-domain`: a staged deployment, the public address does not move; a preview names its target with `--target=preview`: Vercel assigns a project's **first** deployment to
    production when none is given; both deploys label the deployment with the release commit, `--meta releaseSha=$GITHUB_SHA`),
    then `scripts/check-deploy-target.ts` reads the CLI's own output and **fails the run if a preview run created a Production
-   deployment** (or a production run a Preview one). The run summary then says **"Deployment: SUCCEEDED"**: the deployment is
-   live whatever the checks below say, and each check reports on its own line.
+   deployment** (or a production run a Preview one). The run summary then says **"Deployment: SUCCEEDED"** (for Production that
+   means built and staged, **not live**), and each check reports on its own line.
 7. **Preview:** the smoke test (`scripts/smoke-test.ts`) on the deployment's address, with the protection-bypass secret for the
-   protected Preview. **Production:** a production deployment's generated address is behind Vercel Authentication, so it is never
-   smoke-tested. Instead `scripts/verify-production-alias.ts` first proves the public Production alias (`PRODUCTION_ALIAS`,
-   `packed-smart.vercel.app`) is **this** deployment (two read-only Vercel REST calls): the deployment found by its address is
-   READY, a production deployment, and carries `meta.releaseSha` equal to the commit being released, and the alias's
-   `deploymentId` is that deployment. Vercel moves the alias a few seconds after READY, so the alias check is retried for about
-   two minutes; after that a stale alias fails the run ("still points to dpl_OLD, not this run's dpl_NEW") and **nothing is
-   smoke-tested through it**. Only then the smoke test runs against the alias, with no bypass secret. Its summary lines are
-   **"Production alias check: PASSED/FAILED"** and **"Smoke test: PASSED/FAILED"**, so a live deployment with a failed check
-   reads that way. The smoke test needs no account or session: every public auth page answers 200 (`/sign-in`, `/access-denied`, and any page added to the public list in
-   `src/server/auth/public-paths.ts`, such as sign-up in #27) and `/` redirects a signed-out visitor to `/sign-in` **on the same
-   host**. **A Vercel Authentication answer (a 401, a redirect to vercel.com's sign-on, its nonce cookie) is never a pass**; it is
-   reported as "Vercel Authentication answered, not the app". When a check fails it also prints the response's
-   `x-vercel-error` and `x-vercel-id` headers and the first 200 characters of its body (never the request headers, the `Location` header or the bypass secret), which tells a Vercel platform error from the app's own answer.
+   protected Preview. It needs no account or session: every public auth page answers 200 (`/sign-in`, `/access-denied`, and any page
+   added to the public list in `src/server/auth/public-paths.ts`, such as sign-up in #27) and `/` redirects a signed-out visitor to
+   `/sign-in` **on the same host**. **A Vercel Authentication answer (a 401, a redirect to vercel.com's sign-on, its nonce cookie) is
+   never a pass**; it is reported as "Vercel Authentication answered, not the app". When a check fails it also prints the response's
+   `x-vercel-error` and `x-vercel-id` headers and the first 200 characters of its body (never the request headers, the `Location`
+   header or the bypass secret), which tells a Vercel platform error from the app's own answer. **Production:** see
+   [Staged Production release](#staged-production-release).
 
 The Vercel CLI is installed from its own lockfile, `tools/vercel-cli` (the exact version, every transitive and its integrity hash; `npm ci --prefix tools/vercel-cli --ignore-scripts`, then on the PATH; never a global install or `npx`), and `VERCEL_CLI_VERSION` in the workflow must equal the locked version: see [tools/vercel-cli/README.md](../tools/vercel-cli/README.md) for how to upgrade it. `@neondatabase/auth` is pinned to an exact
 version in `package.json`. Bump either in a PR.
@@ -76,8 +70,10 @@ anonymously, with `node scripts/public-install.mjs` (one unconditional, checker-
 and feed `npm ci --ignore-scripts` from the public registry only; `.npmrc` is hidden just for that install, and the exact
 original `package.json`, `package-lock.json` and `.npmrc` are restored byte for byte even if npm fails, then `git diff` must be
 clean and `node_modules/@masra91` absent. A separate credential-free step runs the pinned `esbuild` and `unrs-resolver` lifecycle
-scripts. Preview keeps its real feedback UI (`check:preview-feedback-in-build` on the exact artifact) while Production still builds
-no feedback and its negative scans stay. `vercel build` skips dependency installation, and the production-capable
+scripts. Preview keeps its real feedback UI (`check:preview-feedback-in-build` on the exact artifact). Production builds with
+`FEEDBACK_PRODUCTION_BUILD=1 FEEDBACK_SCREENSHOTS=0`, must pass `check:production-feedback-in-build`, the no-capture check and
+the client-bundle scan on the exact artifact. Its `FRAMEBRIAR_CREDENTIAL_KEYS` ring lives only in Vercel Production, for the
+runtime ([framebriar-enrollment.md](framebriar-enrollment.md)); the run neither reads nor checks it. `vercel build` skips dependency installation, and the production-capable
 `VERCEL_TOKEN` is not exposed to install or build. Every job runs the Node in `.nvmrc` (an exact release, see
 [Node version](ci.md#node-version)); the Vercel runtime Node is a project setting this repo does not control.
 
@@ -162,7 +158,7 @@ Vercel project environment variables, per environment (Preview and Production ge
 | `CLOSE_ACCOUNT_ENABLED`      | exact `1` for the explicitly approved owner-only destructive Preview test | unset                 |
 | `LOCATION_PROVIDER`          | `open-meteo` (required)                                                   | unset or `open-meteo` |
 | `WEATHER_PROVIDER`           | `open-meteo`                                                              | `open-meteo`          |
-| `FRAMEBRIAR_CREDENTIAL_KEYS` | optional Secret, see [framebriar-enrollment.md](framebriar-enrollment.md) | never set             |
+| `FRAMEBRIAR_CREDENTIAL_KEYS` | optional Secret, see [framebriar-enrollment.md](framebriar-enrollment.md) | Sensitive, own ring   |
 
 Never set `NEXT_PUBLIC_E2E_BUILD`, `AUTH_E2E_*`, `E2E_DATABASE_URL` or `OPEN_METEO_GEOCODING_URL` in Vercel or GitHub. Never expose the
 production `DATABASE_URL` to the Preview environment. `CLOSE_ACCOUNT_ENABLED` remains absent from Production. Preview's explicit `1`
@@ -281,9 +277,55 @@ GitHub's required reviewers are not available on this plan, so the gate is expli
   own credentials (for example an agent session signed in as the owner), and the typed SHA is a safeguard against
   mistakes, not proof that a human typed it. Treat the owner's GitHub login and tokens as the production key.
 - After the gate, the run still checks (once, without waiting) that CI is green on that commit, checks the Vercel variables and that
-  `DATABASE_URL_UNPOOLED` is production's own database, migrates, deploys and smoke-tests. It never seeds production.
+  `DATABASE_URL_UNPOOLED` is production's own database, migrates, stages and verifies. It never seeds production.
 
-To release: merge to `main` (by the normal reviewed path), copy the commit SHA, run the workflow as above.
+To release: merge to `main` (by the normal reviewed path), complete the checks under
+[Before dispatch](#before-dispatch), copy the commit SHA, run the workflow as above, then follow the ready report.
+
+## Staged Production release
+
+CI **stages** a Production deployment and stops. It never promotes, rolls back or assigns an address; the owner promotes from the
+Vercel dashboard. The public address is `packed-smart.vercel.app`.
+
+### Before dispatch
+
+The run applies migrations to the **live database** before it stages anything, so the version that is live keeps running on the new
+schema from that moment, whether or not the new one is ever promoted. Before dispatching:
+
+- Judge **every** migration in the release against the build that is live now (not against the previous commit on `main`): it must
+  keep working, reads and writes.
+- **MANDATORY: report to Scout BEFORE dispatch** that verdict together with the live deployment's id and release commit (the
+  rollback target), and record both on the release checklist. **Do not dispatch without it.**
+
+No step in the workflow checks this: it is a precondition on the person releasing, not a mechanical gate.
+
+### What the run does
+
+1. Records which deployment the public address serves and its release commit (`scripts/staged-production.ts record`, read-only).
+   If that cannot be read, nothing is migrated or deployed.
+2. Migrates, then deploys with `vercel deploy --prebuilt --prod --skip-domain`, labelled with `releaseSha` and `releaseTree`.
+3. `scripts/staged-production.ts verify` (read-only; it also runs after a failed step, once step 1 recorded an id). It watches the
+   public address for about a minute and fails if it moved or cannot be read. Only if every earlier step succeeded, it then requires
+   the staged deployment to be READY, Production, a different deployment from the live one, and built from this commit and tree,
+   reads the public address once more, and writes the ready report to the run summary.
+
+The report lists the staged URL and id, the commit and tree, the live id before and after, and the rollback target. **CI makes no
+request to the staged app** (its address is behind Vercel Authentication and Production has no bypass secret), so the report says
+**HTTP app check: PENDING (owner)**. A run without a ready report is not releasable: do not promote its deployment.
+
+### Owner steps
+
+1. Logged in to Vercel and **signed out of the app**, open the staged URL: the sign-in pages load and the app pages send you to
+   sign-in. Sign-in itself is not expected to work there: the generated address is not a trusted origin.
+2. Confirm the migration verdict still holds for the live id in the report, then promote the staged deployment in the Vercel
+   dashboard.
+3. On `https://packed-smart.vercel.app`, with an existing authorized account, send one notes report and confirm that it arrived
+   upstream ([framebriar.md](framebriar.md), "Production: owner setup and receipt"). This is the first proof that the runtime key
+   ring works.
+4. If that fails, restore the rollback target in the Vercel dashboard. A rollback changes the build only, not database writes or
+   reports already sent; read the rollback note in [framebriar.md](framebriar.md) first.
+
+If the run fails with **LIVE CHANGED**, restore the recorded deployment in the dashboard before anything else.
 
 ## The workflow file
 
@@ -292,6 +334,7 @@ carries a copy). CI keeps it honest without printing any value: `actionlint` (a 
 checks syntax and expressions, and `npm run check:workflows` (`src/tooling/workflow-check.ts`) requires every action in
 every workflow to be pinned to a full commit SHA and enforces the deploy contract: a push to `main` cannot trigger a
 deploy, the gate holds no secret or environment, the deploy job's environment and `TARGET` come from the gate,
-`VERCEL_TOKEN` is read by exactly the pull and deploy steps, only the direct `DATABASE_URL_UNPOOLED` is used, the
+`VERCEL_TOKEN` is read only by the reviewed Vercel steps, a Production deploy must be staged
+with `--skip-domain` and nothing may promote or assign it, only the direct `DATABASE_URL_UNPOOLED` is used, the
 migration target is checked before migrating or seeding, and the only seed in the pipeline is the preview-only
 `db:seed:preview`.
