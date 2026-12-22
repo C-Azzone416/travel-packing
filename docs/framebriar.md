@@ -199,10 +199,18 @@ There is no anonymous route smoke test: the auth proxy answers `/api` with its o
 
 **Rollback:** an older, feedback-free build hides Settings' Disconnect while the account's enrollment row, or a pending redemption
 row, remains. Revoking at the service stops the access but removes neither row, and either row still counts as a hold on account
-closure. Keep the key ring and the rows.
+closure. Keep the rows and the **original** key ring:
+
+- With the ring missing, Disconnect of an active enrollment fails and keeps the row.
+- With a different ring that cannot open the row, Disconnect erases the row **without** revoking the access at the service.
+- A pending redemption past its retry window is erased, with a warning that the access could not be revoked.
+
+The dark build's sign-out and closure cleanup do nothing for feedback, so unsent notes already stored in that browser
+(IndexedDB) stay there, unseen, until a build with feedback returns or the person clears the site's data.
 
 - **Planned rollback:** first use Disconnect in Settings and confirm that it succeeded. It does not always erase at once: a pending
-  redemption can refuse it for up to 15 minutes, and it can fail while the service is unreachable.
+  redemption can refuse it for up to 15 minutes, and it can fail while the service is unreachable. Send or delete unsent reports
+  first.
 - **Emergency rollback:** Disconnect is unavailable until a build with feedback and its cleanup is restored. Then use that
   Disconnect (with the service owner for anything it reports as not revoked). Do not delete rows in the database by hand, and do
   not treat a service-side revocation as cleanup.
