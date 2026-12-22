@@ -55,7 +55,8 @@ describe("derive", () => {
     ],
     [
       "a git dependency",
-      (_p, l) => (l.packages["node_modules/zod"].resolved = "git+ssh://git@example.com/o/r.git#abc"),
+      (_p, l) =>
+        (l.packages["node_modules/zod"].resolved = "git+ssh://git@example.com/o/r.git#abc"),
       /not from/,
     ],
     [
