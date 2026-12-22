@@ -3,7 +3,7 @@ name: Deploy to Vercel
 # The preview deploy is CALLED by ci.yml (its `deploy` job, `needs: ci`) after a green push to develop, so there is no
 # second workflow polling for CI. Production is NEVER deployed by a push: it is released by hand, with a manual run
 # ("Run workflow") on main by the repository owner who types the full SHA of the commit being released (the `gate` job
-# below enforces it; see "Production release gate" in docs/deploy.md). In a called workflow the event, ref and sha are the
+# below enforces it; see "Production release gate" in docs/deploy.md). That run only STAGES: the owner promotes in Vercel. In a called workflow the event, ref and sha are the
 # caller's, so the gate sees a push to develop and can only choose preview. No direct GitHub-Vercel integration.
 # Each deploy runs in the GitHub environment `preview` or `production` (each restricted to its branch), and each holds
 # its OWN DATABASE_URL_UNPOOLED secret, so a preview run can never read production's.

@@ -2,7 +2,7 @@
 
 At the stable Preview origin `https://travel-packing-preview.vercel.app` and exact local origin
 `http://localhost:8080`, people who have an invitation can send the developer a note and optional screenshot from inside the
-app. A Production deploy through the reviewed workflow also carries feedback at `https://packed-smart.vercel.app`, as **notes
+app. A Production deploy through the reviewed workflow, once the owner promotes it ([deploy.md](deploy.md)), also carries feedback at `https://packed-smart.vercel.app`, as **notes
 only: no screenshot is captured or sent** (not yet shown to work live; see "Production" in [framebriar.md](framebriar.md)).
 Arbitrary Vercel deployment URLs have no active feedback feature. This page explains what is captured, what never is and how to
 check it. Developer setup (build gates and the fake service used in tests) is in [framebriar.md](framebriar.md).

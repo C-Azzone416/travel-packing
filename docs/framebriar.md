@@ -1,7 +1,7 @@
 # Framebriar: package access and the fake service (#127, #130)
 
 The stable Preview and exact local development origin can send feedback to the shared Framebriar service through its browser
-SDK, `@masra91/framebriar`. A Production deploy through the reviewed workflow carries it as notes only. The SDK source is MIT-licensed and is vendored
+SDK, `@masra91/framebriar`. A Production deploy through the reviewed workflow carries it as notes only (live once the owner promotes it: [deploy.md](deploy.md)). The SDK source is MIT-licensed and is vendored
 verbatim from one pinned commit of its source repository (below). It does not copy the Framebriar service, owner admin tooling,
 infrastructure, credentials, invitations or backend configuration into the repository. We consume the SDK and never change the
 service here. The contract remains the source repository's `docs/general-feedback-v2.md` and `docs/distribution.md`.
