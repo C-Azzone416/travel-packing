@@ -19,6 +19,10 @@ export const FORBIDDEN_EVERYWHERE = [
   "NEXT_PUBLIC_E2E_BUILD",
   "E2E_DATABASE_URL",
   "E2E_FRAMEBRIAR_PORT",
+  // Production feedback is switched on only by the deploy workflow's own build process (src/tooling/feedback-production.ts),
+  // never by a deployment setting; the public twin is what next.config.ts bakes into the bundles.
+  "FEEDBACK_PRODUCTION_BUILD",
+  "NEXT_PUBLIC_FEEDBACK_PRODUCTION_BUILD",
   // The seed target is chosen per run in CI, never configured on a deployed app.
   "SEED_DATABASE_URL",
   // Lets the location search be pointed at another server; for e2e only.

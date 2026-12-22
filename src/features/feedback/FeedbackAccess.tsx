@@ -21,7 +21,12 @@ import {
   deleteLegacyDatabases,
   sweepOtherAccounts,
 } from "./account-scope";
-import { feedbackE2eBuild, feedbackRuntimeEnabled, PREVIEW_FEEDBACK_ORIGIN } from "./availability";
+import {
+  feedbackE2eBuild,
+  feedbackEndpointOrigin,
+  feedbackProductionBuild,
+  feedbackRuntimeEnabled,
+} from "./availability";
 import { feedbackBuildSha } from "./build-sha";
 import { registerAccountClosureFeedbackCleanup } from "./account-closure-cleanup";
 import { captureBlocked, type reportContext } from "./capture-policy";
@@ -219,7 +224,7 @@ export const loadOutbox: CreateOutbox = async ({ outboxKey, send, onReceipt }) =
     gameId: FEEDBACK_GAME_ID,
     buildSha: feedbackBuildSha(process.env.NEXT_PUBLIC_BUILD_SHA),
     // Only validated by the SDK (HTTPS, no credentials); `send` below never uses it and no token exists to give.
-    endpoint: `${PREVIEW_FEEDBACK_ORIGIN}${REPORTS_PATH}`,
+    endpoint: `${feedbackEndpointOrigin(feedbackProductionBuild)}${REPORTS_PATH}`,
     // The SDK reads the account's enrollment through this narrow pair; the app has no browser credential, so there is never a token.
     // The reference is the account's own database scope: reports saved before the SDK bound them (no reference stored) belong to
     // that same account database, so they bind to it and nothing is moved, rebound across accounts or removed.
