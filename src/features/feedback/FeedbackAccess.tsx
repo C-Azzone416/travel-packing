@@ -15,6 +15,7 @@ import {
 import type { DurableFeedback, OutboxStatus } from "@masra91/framebriar/browser/durable-feedback";
 import type { PreparedFeedback } from "@masra91/framebriar/browser/local-export";
 import {
+  accountEnrollment,
   accountScope,
   deleteAccountOutbox,
   deleteLegacyDatabases,
@@ -219,7 +220,10 @@ export const loadOutbox: CreateOutbox = async ({ outboxKey, send, onReceipt }) =
     buildSha: feedbackBuildSha(process.env.NEXT_PUBLIC_BUILD_SHA),
     // Only validated by the SDK (HTTPS, no credentials); `send` below never uses it and no token exists to give.
     endpoint: `${PREVIEW_FEEDBACK_ORIGIN}${REPORTS_PATH}`,
-    getToken: async () => undefined,
+    // The SDK reads the account's enrollment through this narrow pair; the app has no browser credential, so there is never a token.
+    // The reference is the account's own database scope: reports saved before the SDK bound them (no reference stored) belong to
+    // that same account database, so they bind to it and nothing is moved, rebound across accounts or removed.
+    enrollment: accountEnrollment(outboxKey),
     queue: new OfflineQueue(accountScope(outboxKey)),
     send,
     onReceipt,
@@ -284,7 +288,10 @@ function EnabledFeedbackAccessProvider({
   const fetchRef = useRef<typeof fetch | null>(null);
   const idbRef = useRef<IDBFactory | undefined>(undefined);
   const viewRef = useRef<EnrollmentView | null>(null);
-  const boxRef = useRef<{ key: string; box: DurableFeedback | null } | null>(null);
+  /** `parked`: the page was hidden away (`pagehide`), so nothing may restart delivery until `pageshow`. */
+  const boxRef = useRef<{ key: string; box: DurableFeedback | null; parked?: boolean } | null>(
+    null,
+  );
   const receipts = useRef(new Set<(id: string) => void>());
   const channelRef = useRef<AccountChannel | null>(null);
   const sequence = useRef(0);
@@ -401,8 +408,17 @@ function EnabledFeedbackAccessProvider({
     let unregisterAccountClosureCleanup: () => void = () => undefined;
     let box: DurableFeedback | null = null;
     let unsubscribe: (() => void) | undefined;
-    const stop = () => box?.stop();
-    const resume = () => void box?.start().catch(() => undefined);
+    const park = (parked: boolean) => {
+      if (boxRef.current && boxRef.current.box === box) boxRef.current.parked = parked;
+    };
+    const stop = () => {
+      park(true);
+      box?.stop();
+    };
+    const resume = () => {
+      park(false);
+      void box?.start().catch(() => undefined);
+    };
     void (async () => {
       const factory = idbRef.current;
       if (factory) await sweepOtherAccounts(factory, outboxKey).catch(() => undefined);
@@ -517,7 +533,16 @@ function EnabledFeedbackAccessProvider({
     const box = boxRef.current?.box;
     if (!box) return { ok: false, reason: "unavailable" };
     try {
-      const saved = await box.enqueue({ report: prepared.report, media: prepared.media, signal });
+      const key = boxRef.current?.key;
+      if (!key) return { ok: false, reason: "unavailable" };
+      const saved = await box.enqueue({
+        report: prepared.report,
+        media: prepared.media,
+        signal,
+        // This app adds no diagnostics to a report, so there is nothing for the SDK to include or leave out.
+        includeDiagnostics: false,
+        enrollmentRef: accountScope(key),
+      });
       return { ok: true, id: saved.id };
     } catch (error) {
       return saveFailure(error);
@@ -530,7 +555,14 @@ function EnabledFeedbackAccessProvider({
   }, []);
 
   const clearUnsent = useCallback(async () => {
-    await boxRef.current?.box?.clear().catch(() => undefined);
+    const current = boxRef.current;
+    const box = current?.box;
+    if (!box) return;
+    await box.clear().catch(() => undefined);
+    // The SDK's clear() also stops delivery, so restart it, but only while this is still the mounted account's outbox:
+    // sign-out, account closure, an account switch and unmount all drop the ref, and their outbox must stay stopped.
+    if (boxRef.current !== current || current?.parked) return;
+    void box.start().catch(() => undefined);
   }, []);
 
   const clearLocal = useCallback(async () => {

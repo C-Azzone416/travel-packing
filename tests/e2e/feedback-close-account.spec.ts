@@ -20,6 +20,8 @@ const TEXT = {
   ended: "Disconnected. Your feedback access was ended.",
   uncertain:
     "We couldn’t confirm whether your access was ended. You may still be connected. Try again.",
+  pending:
+    "Connecting didn’t finish, so it can’t be ended just yet. Wait up to 15 minutes and try again.",
   bounced:
     "Feedback is still connected to your account, possibly from another device or tab. Disconnect it to continue. Nothing was deleted.",
 } as const;
@@ -107,6 +109,34 @@ test("a failed disconnect stays on step 1 with a retry, deletes nothing, and the
   await expect(step1.getByRole("status").filter({ hasText: TEXT.ended })).toBeVisible();
   await expect(step1.getByRole("alert").filter({ hasText: TEXT.uncertain })).toHaveCount(0);
   expect(await heldFor(SECOND_OWNER)).toEqual({ enrollments: 0, redemptions: 0 });
+});
+
+test("a connection that did not finish is a record: Disconnect inside the sheet refuses, retains it, and closure stays out of reach", async ({
+  page,
+}) => {
+  await signIn(page, SECOND_EMAIL);
+  await expect(page).toHaveURL(/\/$/);
+  await openSettingsFromNav(page);
+  // The invitation was spent upstream but the answer was lost: a pending redemption, no enrollment.
+  await fakeFramebriar.failNext("redeem", { kind: "network" });
+  await page.getByLabel("Invitation").fill(await fakeFramebriar.issueInvitation());
+  await page.getByRole("button", { name: "Connect", exact: true }).click();
+  await expect(page.getByText(/may have been used/)).toBeVisible();
+  expect(await heldFor(SECOND_OWNER)).toEqual({ enrollments: 0, redemptions: 1 });
+
+  await openCloseAccount(page);
+  const step1 = dialogOf(page, "Disconnect feedback first");
+  await expect(step1.getByText("Step 1 of 2")).toBeVisible();
+  for (const attempt of [1, 2]) {
+    await step1.getByRole("button", { name: attempt === 1 ? "Disconnect" : "Try again" }).click();
+    await expect(step1.getByRole("alert").filter({ hasText: `⚠ ${TEXT.pending}` })).toBeVisible();
+    // Retrying never advances toward deletion and never silently drops the attempt or the account.
+    await expect(step1.getByRole("button", { name: "Continue" })).toHaveCount(0);
+    await expect(page.getByLabel("Current password")).toHaveCount(0);
+    expect(await heldFor(SECOND_OWNER)).toEqual({ enrollments: 0, redemptions: 1 });
+    expect(await accountRows(SECOND_OWNER)).toEqual({ owner: true, fence: false });
+  }
+  expect((await fakeFramebriar.counts()).disconnect).toBe(0);
 });
 
 test("a stale sheet: feedback connected from another tab after it opened is refused by the server, and nothing is deleted", async ({

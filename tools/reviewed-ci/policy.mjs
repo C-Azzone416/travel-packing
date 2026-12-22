@@ -16,8 +16,6 @@ export const files = [
   "tools/vercel-cli/package-lock.json",
 ];
 const sha256 = (bytes) => createHash("sha256").update(bytes).digest("hex");
-const sdk = "@masra91/framebriar";
-const pin = "59ab788be3c333f4571333f4f94d84e68c75b7bef531a313b991f0053df0d955";
 function requireMatch(ok, reason) {
   if (!ok) throw new Error(reason);
 }
@@ -64,19 +62,14 @@ export function checkLive(env, pr, base) {
   );
 }
 
-export function checkLock(pkg, lock, root) {
+export function checkLock(pkg, lock) {
   requireMatch(lock.lockfileVersion === 3 && lock.packages?.[""], "Invalid dependency lock");
-  const pkgKey = "node_modules/" + sdk;
-  if (root) {
-    const entry = lock.packages[pkgKey];
-    requireMatch(
-      pkg.dependencies?.[sdk] === "0.4.1" &&
-        lock.packages[""].dependencies?.[sdk] === "0.4.1" &&
-        entry?.version === "0.4.1" &&
-        sha256(entry.integrity) === pin,
-      "Unexpected SDK version or integrity",
-    );
-  }
+  // The SDK is vendored source (vendor/framebriar), not a package: no @masra91 dependency, override or lock entry may exist.
+  requireMatch(
+    !JSON.stringify([pkg, lock.packages[""]]).includes("@masra91") &&
+      !Object.keys(lock.packages).some((key) => key.includes("@masra91")),
+    "Unexpected SDK package",
+  );
   for (const [key, value] of Object.entries(lock.packages)) {
     if (!key) continue;
     requireMatch(
@@ -87,7 +80,6 @@ export function checkLock(pkg, lock, root) {
       "Invalid lock entry or link",
     );
     const url = new URL(value.resolved);
-    const privateEntry = root && key === pkgKey;
     requireMatch(
       url.protocol === "https:" &&
         !url.username &&
@@ -95,10 +87,7 @@ export function checkLock(pkg, lock, root) {
         !url.port &&
         !url.hash &&
         !url.search &&
-        (privateEntry
-          ? url.hostname === "npm.pkg.github.com" &&
-            /^\/download\/@masra91\/framebriar\/0\.4\.1\/[a-f0-9]+$/.test(url.pathname)
-          : url.hostname === "registry.npmjs.org"),
+        url.hostname === "registry.npmjs.org",
       "Unexpected dependency source",
     );
   }
@@ -110,7 +99,6 @@ export function digest(read) {
     checkLock(
       JSON.parse(inputs[prefix + "package.json"]),
       JSON.parse(inputs[prefix + "package-lock.json"]),
-      !prefix,
     );
   }
   return sha256(JSON.stringify(files.map((path) => [path, sha256(inputs[path])])));

@@ -142,7 +142,10 @@ describe("checkDeployWorkflow: each rule fails when its line is broken", () => {
     ],
     [
       "an npm cache is restored for the deploy",
-      mutate("          package-manager-cache: false\n", "          cache: npm\n"),
+      mutate(
+        /(    environment: \$\{\{ needs\.gate\.outputs\.target \}\}[\s\S]*?)package-manager-cache: false\n/,
+        "$1cache: npm\n",
+      ),
       /must not restore or save an npm cache/,
     ],
     [
@@ -154,33 +157,47 @@ describe("checkDeployWorkflow: each rule fails when its line is broken", () => {
       /only through scripts\/public-install\.mjs/,
     ],
     [
-      "the anonymous install runs for Preview too",
+      "the anonymous install is limited to Production again",
       mutate(
-        "        if: env.TARGET == 'production'\n        run: node scripts/public-install.mjs",
         "        run: node scripts/public-install.mjs",
+        "        if: env.TARGET == 'production'\n        run: node scripts/public-install.mjs",
       ),
-      /Production public install step must be exactly as reviewed/,
+      /anonymous public install step must be exactly as reviewed/,
+    ],
+    [
+      "the release gate runs on whatever Node the runner image has",
+      mutate(
+        /      # The gate runs TypeScript[^\n]*\n      - uses: actions\/setup-node@[^\n]*\n(?: {8,}[^\n]*\n)+\n/,
+        "",
+      ),
+      /release gate runs TypeScript on the Node pinned in \.nvmrc/,
     ],
     [
       "the anonymous install is removed",
-      mutate(/      - name: Install without package credential \(production\)\n.*\n.*\n\n/, ""),
-      /Production public install step must be exactly as reviewed/,
+      mutate(/      - name: Install without package credential\n.*\n\n/, ""),
+      /anonymous public install step must be exactly as reviewed/,
     ],
     [
-      "the Preview refusal stops failing",
-      mutate("          exit 1\n", "          exit 0\n"),
-      /Preview refusal step must be exactly as reviewed/,
+      "the Preview refusal comes back",
+      mutate(
+        "      - name: Install without package credential\n        run: node scripts/public-install.mjs\n",
+        "      - name: Install without package credential\n        run: node scripts/public-install.mjs\n\n      - name: Preview needs the private SDK (fail closed)\n        if: env.TARGET == 'preview'\n        run: exit 1\n",
+      ),
+      /Preview must not refuse/,
     ],
     [
-      "the Preview refusal is removed",
-      mutate(/      - name: Preview needs the private SDK \(fail closed\)[\s\S]*?exit 1\n\n/, ""),
-      /Preview refusal step must be exactly as reviewed/,
+      "Preview installs with a credentialed npm ci instead",
+      mutate(
+        "        run: node scripts/public-install.mjs",
+        "        env:\n          NODE_AUTH_TOKEN: ${{ secrets.VERCEL_TOKEN }}\n        run: node scripts/public-install.mjs",
+      ),
+      /must not reference any package credential/,
     ],
     [
       "dependency scripts run before the anonymous install",
       mutate(
-        "      - name: Install without package credential (production)",
-        "      - name: Run install scripts without package credential\n        run: npm rebuild esbuild unrs-resolver && node scripts/install-hooks.mjs\n\n      - name: Install without package credential (production)",
+        "      - name: Install without package credential\n",
+        "      - name: Run install scripts without package credential\n        run: npm rebuild esbuild unrs-resolver && node scripts/install-hooks.mjs\n\n      - name: Install without package credential\n",
       ),
       /must run before any dependency script/,
     ],
@@ -883,9 +900,13 @@ describe("checkCiWorkflow", () => {
       /mode job must run only on develop\/main pushes/,
     ],
     [
-      "missing install credential binding",
-      inJob("unit", /NODE_AUTH_TOKEN: .+/, "NODE_AUTH_TOKEN: ''"),
-      /unit's fetch-only root install must receive the package token only/,
+      "an empty install credential binding returns",
+      inJob(
+        "unit",
+        "      - name: Install\n        run:",
+        "      - name: Install\n        env:\n          NODE_AUTH_TOKEN: ''\n        run:",
+      ),
+      /unit's root install must be exactly the reviewed anonymous npm ci step/,
     ],
     [
       "a privileged PR trigger",
@@ -929,7 +950,7 @@ describe("checkCiWorkflow", () => {
         "      - name: Run install scripts without package credential\n        run:",
         "      - name: Run install scripts without package credential\n        env:\n          NODE_AUTH_TOKEN: ${{ secrets.REVIEWED_PACKAGE_READ }}\n        run:",
       ),
-      /unit's dependency lifecycle scripts must run once without package credentials/,
+      /unit's dependency lifecycle scripts must run once without package credentials|must not reference any package credential/,
     ],
     [
       "an install job that no longer requires a protected ref",
@@ -947,9 +968,22 @@ describe("checkCiWorkflow", () => {
       /build must use exactly the reviewed-package-ci environment/,
     ],
     [
-      "the retired repository secret",
-      inJob("mode", "secrets.REVIEWED_PACKAGE_READ", "secrets.FRAMEBRIAR_PACKAGES_TOKEN"),
-      /retired repository package secret|may appear only on the six trusted root installs/,
+      "the retired repository secret returns on a root install",
+      inJob(
+        "mode",
+        "      - name: Install\n        run:",
+        "      - name: Install\n        env:\n          NODE_AUTH_TOKEN: ${{ secrets.FRAMEBRIAR_PACKAGES_TOKEN }}\n        run:",
+      ),
+      /retired repository package secret|must not reference any package credential/,
+    ],
+    [
+      "the package token returns on a root install",
+      inJob(
+        "unit",
+        "      - name: Install\n        run:",
+        "      - name: Install\n        env:\n          NODE_AUTH_TOKEN: ${{ secrets.REVIEWED_PACKAGE_READ }}\n        run:",
+      ),
+      /must not reference any package credential|exactly the reviewed anonymous npm ci step/,
     ],
     [
       "an environment on the PR-reachable scan",

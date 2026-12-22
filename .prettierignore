@@ -1,4 +1,6 @@
 reference/
+# Verbatim third-party MIT source (see vendor/*/PROVENANCE.json): never reformatted
+vendor/
 .next/
 .vercel/
 coverage/

@@ -1,11 +1,10 @@
 # Framebriar: package access and the fake service (#127, #130)
 
 The stable Preview and exact local development origin can send feedback to the shared Framebriar service through its browser
-SDK, `@masra91/framebriar`. Production contains no feedback UI or browser SDK. The SDK is private, and this repository
-consumes Mason's maintained `0.4.1` GitHub Package directly. It does not copy the package archive, Framebriar service, owner
-admin tooling, infrastructure, credentials, invitations or backend configuration into the repository. We consume the SDK and
-never change the service here. The contract remains the private source repository's `docs/general-feedback-v2.md` and
-`docs/distribution.md`.
+SDK, `@masra91/framebriar`. Production contains no feedback UI or browser SDK. The SDK source is MIT-licensed and is vendored
+verbatim from one pinned commit of its source repository (below). It does not copy the Framebriar service, owner admin tooling,
+infrastructure, credentials, invitations or backend configuration into the repository. We consume the SDK and never change the
+service here. The contract remains the source repository's `docs/general-feedback-v2.md` and `docs/distribution.md`.
 
 Nothing in this repository holds a token, an invitation or an endpoint credential. Every value below is a placeholder. What
 is captured, owner setup and the local delivery check are in [feedback.md](feedback.md).
@@ -13,21 +12,34 @@ is captured, owner setup and the local delivery check are in [feedback.md](feedb
 Account-scoped enrollment held on the server (one invitation per account, not per browser) is described in
 [framebriar-enrollment.md](framebriar-enrollment.md).
 
-## Installing the package
+## The vendored SDK source
 
-`package.json` pins `@masra91/framebriar` to exact version `0.4.1`; `package-lock.json` pins the private GitHub Package URL and
-npm SHA-512 integrity. The committed `.npmrc` contains only the `@masra91` registry route and `${NODE_AUTH_TOKEN}` placeholder.
-It contains no credential. CI supplies a read-only package credential only to `npm ci --ignore-scripts`; the allowlisted,
-pinned `esbuild` and `unrs-resolver` lifecycle scripts and the Vercel/Next build run afterward without it. Fork pull requests get no credential and fail closed at install.
+Source: <https://github.com/masra91/framebriar> at commit `47e2f8e222804dc1d4c2d4d9b19cb1cdafde1cc4` (`main`). Its root `LICENSE`
+and `packages/sdk/LICENSE` are the identical MIT licence, "Copyright (c) 2026 Mason Allen"; no per-file header, `NOTICE` or
+third-party file exists there, and none of the files below imports anything outside itself. The licence travels with every copy
+(`vendor/*/LICENSE`) and is served with the app as `/third-party/framebriar-LICENSE.txt`. The published npm packages (`0.4.1`,
+`0.10.0`) carry `UNLICENSED` and are **not** used: the files were read from the pinned git commit only.
 
-The package has no runtime npm dependencies. Published `0.4.1` identifies private source repository `masra91/framebriar` and
-source tag `v0.4.1`; the package manifest retains `license: UNLICENSED`. Private-package access is not a credential for the
-Framebriar service and does not change the package's stated terms.
+| Tree                                                     | Files                                                                                                              | Why                                                                                                                                                                                                                                                                                                                                                                  |
+| -------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `vendor/framebriar` (**runtime**, 7)                     | `src/protocol.mjs`, `adapters/browser/{durable-feedback,local-export,migration,queue,storage,submit-feedback}.mjs` | What the app imports (`@masra91/framebriar/protocol` and `/browser/*`, mapped by `tsconfig` paths, Vitest and Next).                                                                                                                                                                                                                                                 |
+| `vendor/framebriar-contract-fixtures` (**test only**, 6) | `adapters/browser/{playtest-access,enrollment-store,feedback-runtime,migration,storage}.mjs`, `src/protocol.mjs`   | The real browser access controller, checked against the fake service in `src/test/fake-framebriar.test.ts`. Needs `feedback-runtime`, `storage`, `migration`, `protocol` because the verbatim files import them. Never aliased, never imported by app code, and its credential texts are build markers that must be absent from every Preview and Production bundle. |
 
-Update the exact version deliberately and in its own change after reading the private package changelog. Use an authorized
-package-reader route, verify the published version and lockfile integrity, and review the matching private source tag. Never copy
-the package archive, Framebriar backend, admin or infrastructure sources, and never add credentials, invitations, tokens or
-backend configuration to this repository.
+Each tree has a `PROVENANCE.json` (git blob id, byte count, SHA-256 of every file); `src/tooling/framebriar-graph.test.ts` fails if
+a file differs, an extra file appears, an import leaves the tree, a credential module reaches the runtime tree, or app code imports the
+fixtures. The runtime closure contains no browser credential controller, no telemetry, no replay and no cloud or token code.
+
+**Updating:** read the new files from a pinned commit of the source repository (never a published package), replace them verbatim, update
+`PROVENANCE.json`, and review the SDK's changelog for the durable outbox contract (`enrollment`, `enrollmentRef`, held reports).
+
+**How the app uses the durable outbox.** Current SDK reports are bound to an enrollment reference and others are held, never sent and
+never removed. The app has no browser credential, so `accountEnrollment(outboxKey)` (`account-scope.ts`) answers with the account's own
+queue scope as the reference and no token (`getTokenFor` is always `undefined`); the app's custom `send` posts to its own
+authenticated route. Reports saved before the binding existed adopt only the reference of the account database they sit in. Limit: the
+reference is the app account's (owner and generation), not the Framebriar enrollment's, so reports stay queued and go out under the
+account's next enrollment after a disconnect (the behaviour this app has always documented); holding them across a change of Framebriar
+identity would need a server field the status route does not expose. `src/features/feedback/outbox-sdk.test.ts` runs the real vendored
+outbox over an in-memory IndexedDB to prove retention, account isolation, held reports, no token and no network.
 
 The shared Framebriar backend still owns its Azure Blob storage and the SDK continues to use the existing endpoint/protocol.
 This repository neither provisions nor configures Blob storage; runtime service access remains a separate operational setup.

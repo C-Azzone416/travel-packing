@@ -1,11 +1,11 @@
 // @vitest-environment node
 import { createHash, randomUUID } from "node:crypto";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { FEEDBACK_ENDPOINT } from "@masra91/framebriar/browser/feedback-runtime";
+import { FEEDBACK_ENDPOINT } from "../../vendor/framebriar-contract-fixtures/adapters/browser/feedback-runtime.mjs";
 import {
   createPlaytestAccess,
   type EnrollmentStore,
-} from "@masra91/framebriar/browser/playtest-access";
+} from "../../vendor/framebriar-contract-fixtures/adapters/browser/playtest-access.mjs";
 import {
   FeedbackSubmitError,
   sendPreparedFeedback,

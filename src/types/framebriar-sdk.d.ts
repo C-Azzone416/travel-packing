@@ -1,5 +1,5 @@
-// Types for the parts of the private @masra91/framebriar SDK (pinned in package.json) that this repo uses. The package
-// ships plain .mjs without declarations; keep these to the real signatures (docs/general-feedback-v2.md in that repo).
+// Types for the parts of the MIT-licensed @masra91/framebriar browser SDK source (vendored verbatim in vendor/framebriar, see its
+// PROVENANCE.json) that this repo uses. The source is plain .mjs without declarations; keep these to its real signatures.
 
 declare module "@masra91/framebriar/protocol" {
   export const LIMITS: Readonly<{
@@ -30,61 +30,6 @@ declare module "@masra91/framebriar/protocol" {
   export class Fault extends Error {
     status: number;
   }
-}
-
-declare module "@masra91/framebriar/browser/feedback-runtime" {
-  export const FEEDBACK_ENDPOINT: string;
-}
-
-declare module "@masra91/framebriar/browser/playtest-access" {
-  export interface AccessStatus {
-    state: string;
-    connected: boolean;
-    enrolled: boolean;
-    canCapture: boolean;
-    notice: "expired" | "access-required" | "connection-uncertain" | "migration-required" | null;
-    expiresAt: string | null;
-  }
-  export interface EnrollmentStore {
-    read(): Promise<{
-      revision: number;
-      session: { refreshToken: string; expiresAt: string } | null;
-      notice?: { state: string; expiresAt: string | null; enrolled: boolean };
-    }>;
-    write(session: { refreshToken: string; expiresAt: string }, revision: number): Promise<boolean>;
-    reset(options?: {
-      expectedRevision?: number;
-      notice?: { state: string; expiresAt?: string | null; enrolled?: boolean };
-    }): Promise<number | null>;
-    subscribe(listener: (revision: number) => void): () => void;
-    close(): void;
-  }
-  export interface PlaytestAccess {
-    readonly endpoint: string;
-    status(): AccessStatus;
-    subscribe(listener: (status: AccessStatus) => void): () => void;
-    start(): Promise<AccessStatus>;
-    stop(): void;
-    connect(invitation: string): Promise<boolean>;
-    getToken(): Promise<string | undefined>;
-    disconnect(): Promise<{ forgotten: boolean; revoked: boolean | null }>;
-    dispose(): void;
-  }
-  export function createPlaytestAccess(options: {
-    gameId: string;
-    buildSha?: string | null;
-    endpoint?: string;
-    origin?: string;
-    store?: EnrollmentStore;
-    fetchImpl?: typeof fetch;
-    now?: () => number;
-    setTimer?: typeof setTimeout;
-    clearTimer?: typeof clearTimeout;
-    events?: Pick<Window, "addEventListener" | "removeEventListener"> | null;
-    retryDelay?: (ms: number) => Promise<void>;
-    accessTimeoutMs?: number;
-    onChange?: (status: AccessStatus) => void;
-  }): PlaytestAccess;
 }
 
 declare module "@masra91/framebriar/browser/submit-feedback" {
@@ -152,6 +97,8 @@ declare module "@masra91/framebriar/browser/durable-feedback" {
       media: Blob | null;
       signal?: AbortSignal;
       includeDiagnostics?: boolean;
+      /** The enrollment's reference when the report was prepared; a different one saves nothing (code `enrollment-changed`). */
+      enrollmentRef: string;
     }): Promise<{ id: string; gameId: string; status: "saved-local"; sent: false }>;
     start(): Promise<void>;
     resume(): Promise<void>;
@@ -162,7 +109,11 @@ declare module "@masra91/framebriar/browser/durable-feedback" {
     gameId: string;
     buildSha?: string | null;
     endpoint: string;
-    getToken: () => Promise<string | undefined>;
+    /** What the outbox needs to know about the current enrollment. Reports are bound to `enrollmentRef`; others are held, never sent. */
+    enrollment: {
+      enrollmentState(): Promise<{ active: boolean; enrollmentRef: string | null }>;
+      getTokenFor(enrollmentRef: string): Promise<string | undefined>;
+    };
     onReceipt?: (receipt: { id: string; gameId: string; status: string }) => void;
     onChange?: (status: OutboxStatus) => void;
     /** Injected so the outbox lives in one database per account (#260). Without it the SDK names the database from the endpoint. */

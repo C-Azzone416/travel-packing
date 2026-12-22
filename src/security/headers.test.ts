@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { FEEDBACK_ENDPOINT } from "@masra91/framebriar/browser/feedback-runtime";
+import { FEEDBACK_ENDPOINT } from "../../vendor/framebriar-contract-fixtures/adapters/browser/feedback-runtime.mjs";
 import { contentSecurityPolicy, FEEDBACK_ORIGIN, securityHeaders } from "./headers";
 
 const value = (development: boolean, key: string, feedback = development) =>
