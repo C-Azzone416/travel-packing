@@ -1660,14 +1660,57 @@ describe("checkCiWorkflow", () => {
         () => inJob(job, "    steps:\n", "    steps:\n      - uses: ./.github/actions/x\n"),
         /only the deploy job may call a reusable workflow or a local action/,
       ],
+      ...[
+        "vercel deploy --prod",
+        "vercel",
+        "vercel --prod",
+        "tools/vercel-cli/node_modules/.bin/vercel --prod",
+        "tools/vercel-cli/node_modules/.bin/vercel",
+        "npx vercel",
+        "npx --yes vercel@latest --prod",
+        "tools/vercel-cli/node_modules/.bin/vercel --version && vercel --prod",
+      ].map(
+        (command) =>
+          [
+            `the command "${command}"`,
+            () => inSteps(job, command),
+            /may deploy or talk to Vercel/,
+          ] as const,
+      ),
       [
-        "a deploy command",
-        () => inSteps(job, "vercel deploy --prod"),
+        "a Vercel command inside a run block",
+        () => inSteps(job, "|\n          name: x; vercel --prod"),
         /may deploy or talk to Vercel/,
       ],
+      ...[
+        `amondnet/vercel-action@${"a".repeat(40)}`,
+        `peaceiris/actions-gh-pages@${"a".repeat(40)}`,
+        `actions/deploy-pages@${"a".repeat(40)}`,
+        "docker://alpine:3",
+      ].map(
+        (action) =>
+          [
+            `the action ${action.split("@")[0]}`,
+            () => inJob(job, "    steps:\n", `    steps:\n      - uses: ${action}\n`),
+            /may use only these actions/,
+          ] as const,
+      ),
     ])("%s", (_name, mutant, message) => {
       expect(checkCiWorkflow(mutant()).join("\n")).toMatch(message);
     });
+  });
+
+  it.each([
+    [
+      "after include",
+      "            browser: chromium\n",
+      "$&        exclude: [{ browser: webkit }]\n",
+    ],
+    ["before include", "        include:\n", "        exclude:\n          - project: phone\n$&"],
+  ])("#455: rejects an e2e matrix exclude %s", (_name, at, to) => {
+    expect(checkCiWorkflow(inJob("e2e", at, to)).join("\n")).toMatch(
+      /must not exclude any project/,
+    );
   });
 
   it.each(INSTALL_JOBS)("#455: the %s job cannot stop running on develop pull requests", (job) => {

@@ -794,6 +794,32 @@ const withoutPlainNames = (text: string) =>
   text.replace(/^[ \t]*(?:- )?name:(?!.*\$\{\{).*$/gm, "");
 
 /**
+ * The only actions a pull request job may use. Names only: `unpinnedActions` holds each to a full SHA. A new action (a deploy
+ * action above all) is a deliberate edit here.
+ */
+export const PR_ACTIONS = [
+  "actions/checkout",
+  "actions/setup-node",
+  "actions/upload-artifact",
+  "actions/download-artifact",
+  "actions/cache",
+  "gitleaks/gitleaks-action",
+] as const;
+
+/**
+ * The only lines of a pull request job that may mention Vercel: the locked CLI's install and version, and the scan of the offline
+ * Preview output (`npm run build:preview-output` names no Vercel). Every other form (bare, by path, `npx`) is refused.
+ */
+const PR_VERCEL_LINES: readonly string[] = [
+  "npm ci --prefix tools/vercel-cli --ignore-scripts",
+  "tools/vercel-cli/node_modules/.bin/vercel --version",
+  "npm run check:preview-feedback-in-build -- .vercel/output .next",
+];
+
+/** A step's or job's title, at the indentations YAML titles have here; a line of a `run:` block is indented further. */
+const TITLE_LINE = /^(?: {4}| {6}- | {8})name:(?!.*\$\{\{).*$/gm;
+
+/**
  * #455. Everything in `ci.yml` a pull request can reach, which is all of it but the push-only deploy job, must hold nothing to
  * steal and be able to change nothing: no secret, environment, write permission, privileged trigger, deploy or called workflow.
  * This detects drift in reviewed YAML. It cannot stop a pull request from editing the workflow and this check together.
@@ -821,11 +847,17 @@ function prReachableProblems(workflow: string): string[] {
     /uses["']?[ \t]*:[ \t]*["']?\.\//.test(reachable)
   )
     problems.push("only the deploy job may call a reusable workflow or a local action");
+  const used = reachable.matchAll(/(?:^|[\s{,])["']?uses["']?[ \t]*:[ \t]*["']?([^\s"',}]*)/gm);
   if (
-    /deploy-vercel|\bvercel[ \t]+(?:deploy|promote|alias|pull|rollback|env|remove)\b/.test(
-      reachable,
-    )
+    [...used].some((match) => !(PR_ACTIONS as readonly string[]).includes(match[1].split("@")[0]))
   )
+    problems.push(`a pull request job may use only these actions: ${PR_ACTIONS.join(", ")}`);
+  const vercel = reachable
+    .replace(TITLE_LINE, "")
+    .split("\n")
+    .filter((line) => /vercel/i.test(line))
+    .map((line) => line.trim().replace(/^(?:- )?run: /, ""));
+  if (vercel.some((line) => !PR_VERCEL_LINES.includes(line)))
     problems.push("no pull request job may deploy or talk to Vercel");
   const jobsBlock = text
     .slice(text.search(/^jobs:/m))
@@ -1169,6 +1201,8 @@ export function checkCiWorkflow(workflow: string): string[] {
     !imageStep.some((line) => /^echo "image=\$\{ImageOS:\?\}" >> "\$GITHUB_OUTPUT"$/.test(line))
   )
     problems.push("the Playwright cache key must include the runner image (ImageOS)");
+  if (/(?:^|[\s{,])["']?exclude["']?[ \t]*:/m.test(e2e))
+    problems.push("the e2e matrix must not exclude any project");
   if (!/fail-fast:\s*false/.test(e2e))
     problems.push("the e2e matrix must not cancel one project when the other fails");
   if (/^ {6}max-parallel:/m.test(e2e))

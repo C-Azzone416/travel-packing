@@ -32,7 +32,7 @@ GitHub's API and passes only when: the PR is open, ready, same-repository and ba
 parents `[current main tip, PR head]` and the **same tree as the head**; and the newest `ci.yml` **push** run on `develop` in this
 repository whose `head_commit.tree_id` is that tree (any status: queued, running, failed or cancelled counts, newest by
 `created_at`, ties to the higher run id) is completed and successful, with `mode`, `scan`, `checks`, `unit`, `build`,
-`e2e-build`, `e2e (phone)`, `e2e (desktop)` and `ci` each a success on its latest attempt (a reused or skipped heavy job is not
+`e2e-build`, `e2e (phone)`, `e2e (desktop)` and `ci` each a success on its latest attempt (a skipped heavy job is not
 evidence; a pull request run is never evidence), and its commit is still in `develop`'s history. The whole run must be `success`, so a failed Preview deploy keeps the
 bridge red. Everything is rechecked once more before accepting. No retries or polling: an API error, malformed metadata or a search
 that cannot establish the newest matching run (the list is newest-first, capped at 10 pages) fails closed. The helper is checked
@@ -101,7 +101,7 @@ Parallel jobs in one workflow (`.github/workflows/ci.yml`):
 
 The `mode` job uses `scripts/ci-mode.ts`:
 
-- **quick**: a draft pull request. Only `scan` and `checks` run, and `ci` is red on purpose. Marking the PR ready runs everything.
+- **quick**: a draft pull request. Only `scan`, `mode`, `checks` and `ci` run, and `ci` is red on purpose. Marking the PR ready runs everything.
 - **full**: everything else, including **every push to `develop`**. The quick checks plus unit tests with the 90% coverage gate,
   both production builds (Turbopack and webpack) each with the e2e-code and client-bundle secret scans, and phone + desktop e2e
   (with the a11y checks), all as parallel jobs.
@@ -153,10 +153,11 @@ The critical path is `mode` (46 s) then `e2e-build` (66 s) then the slower e2e j
 
 `npm run check:workflows` (run in CI, with `actionlint`) fails when: an action is not pinned to a full SHA; `ci.yml` has a job
 outside the set above or changes its triggers; a job a pull request can reach gains a secret other than `GITHUB_TOKEN`, an
-environment, a write permission, a called workflow, a local action, a Vercel deploy command or a conditional step; a checkout keeps
+environment, a write permission, a called workflow, a local action, an action outside the reviewed list, a Vercel command other than the locked CLI's install,
+`--version` and the offline Preview output scan, or a conditional step; a checkout keeps
 its token; an install job stops running on develop PRs or pushes; a heavy job is not gated on the mode or a cheap check is;
 gitleaks or the audit is weakened; the `ci` summary does not need every job, can be skipped, reads made-up results, or would pass a
-draft or skipped heavy jobs; the e2e matrix is not exactly phone and desktop on separate runners, or one of them is sharded or
-serialised; the production build carries the e2e flag or uploads anything; the e2e artifact is wrong; a gate uses
+draft or skipped heavy jobs; the e2e matrix is not exactly phone and desktop on separate runners, or one of them is excluded,
+sharded or serialised; the production build carries the e2e flag or uploads anything; the e2e artifact is wrong; a gate uses
 `continue-on-error`; the deploy does not need `ci` (and only `ci`), can run for anything but a push to develop, or polls; or the
 deploy workflow touches an artifact or grows a `push` trigger. Each rule has a mutant test in `src/tooling/workflow-check.test.ts`.
