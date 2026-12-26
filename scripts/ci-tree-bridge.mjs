@@ -11,7 +11,7 @@ const WORKFLOW_PATH = ".github/workflows/ci.yml";
 const SHA = /^[0-9a-f]{40}$/;
 const PAGE = 100;
 const MAX_PAGES = 10;
-// The full-mode jobs of a develop push run. A skipped (reused) heavy job is not evidence, and `deploy` is covered by the run's own
+// The full-mode jobs of a develop push run. A skipped heavy job is not evidence, and `deploy` is covered by the run's own
 // conclusion (a failed Preview deploy keeps the run red).
 export const REQUIRED_JOBS = [
   "mode",
@@ -148,7 +148,7 @@ async function evidenceFor({ repo, tree, api }) {
   return latest;
 }
 
-/** The latest attempt of the run: every required job succeeded (none skipped, none reused), nothing duplicated. */
+/** The latest attempt of the run: every required job succeeded (none skipped), nothing duplicated. */
 async function checkJobs({ repo, run, api }) {
   const { total_count: total, jobs } = await api(
     `/repos/${repo}/actions/runs/${run.id}/jobs?filter=latest&per_page=${PAGE}`,

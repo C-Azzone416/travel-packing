@@ -1,15 +1,18 @@
-// "Is CI green for exactly this commit?" Usage: tsx scripts/require-ci.ts <full-sha | pull-request-number>
-// Exits 0 only when the latest CI run on that exact commit is complete and successful (src/tooling/ci-gate.ts). Used by the
-// manual production deploy (once, no waiting) and by anyone about to merge: `npm run ci:gate -- <pr number>`.
+// "Is CI green for exactly this commit?" Usage: tsx scripts/require-ci.ts [--any-event] <full-sha | pull-request-number>
+// Exits 0 only when the latest CI run on that exact commit is complete and successful (src/tooling/ci-gate.ts). Without the flag,
+// as the manual production deploy calls it (once, no waiting), only push runs on main count (#455). `--any-event` is for anyone
+// about to merge, whose evidence is the pull request's own run: `npm run ci:gate -- <pr number>`.
 import { execFileSync } from "node:child_process";
-import { ciVerdict, type CiRun } from "../src/tooling/ci-gate";
+import { ciVerdict, productionCiVerdict, type CiRun } from "../src/tooling/ci-gate";
 
-const arg = (process.argv[2] ?? "").trim();
-if (!arg) {
-  console.error("usage: require-ci <full-sha | pull-request-number>");
+const args = process.argv.slice(2).map((value) => value.trim());
+const anyEvent = args[0] === "--any-event";
+const [arg = "", ...rest] = anyEvent ? args.slice(1) : args;
+if (!arg || arg.startsWith("-") || rest.length > 0) {
+  console.error("usage: require-ci [--any-event] <full-sha | pull-request-number>");
   process.exit(2);
 }
-const gh = (args: string[]) => execFileSync("gh", args, { encoding: "utf8" }).trim();
+const gh = (command: string[]) => execFileSync("gh", command, { encoding: "utf8" }).trim();
 const sha = /^\d+$/.test(arg)
   ? gh(["pr", "view", arg, "--json", "headRefOid", "--jq", ".headRefOid"])
   : arg;
@@ -21,10 +24,17 @@ const runs = JSON.parse(
     "ci.yml",
     "--commit",
     sha,
+    // asked of GitHub too, so other runs cannot push the push run off the first page
+    ...(anyEvent ? [] : ["--event", "push", "--branch", "main"]),
     "--json",
-    "status,conclusion,headSha,createdAt,databaseId",
+    "status,conclusion,headSha,createdAt,databaseId,event,headBranch",
   ]),
 ) as CiRun[];
-const verdict = ciVerdict(runs, sha);
-console.log(verdict.ok ? `ci for ${sha}: success` : `ci for ${sha}: NOT green: ${verdict.reason}`);
+const verdict = anyEvent ? ciVerdict(runs, sha) : productionCiVerdict(runs, sha);
+const scope = anyEvent ? "" : " (push runs on main only)";
+console.log(
+  verdict.ok
+    ? `ci for ${sha}: success${scope}`
+    : `ci for ${sha}: NOT green${scope}: ${verdict.reason}`,
+);
 process.exit(verdict.ok ? 0 : 1);
