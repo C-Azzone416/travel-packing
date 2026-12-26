@@ -293,25 +293,25 @@ describe("Morning of", () => {
 });
 
 describe("remembering a Staple quantity", () => {
-  // Over eight days, a trip total of 24 gives 3 per day, distinct from the stored 2.
+  // 25 over eight calendar days rounds to 3. Seven outfit days would give 4. The stored amount is 2.
   it.each([
     ["per day", true, 2],
     ["per night", false, 2],
     ["per night", true, 2],
     ["smart", false, 2],
     ["per day", false, 3],
-    ["per trip", true, 24],
+    ["per trip", true, 25],
   ] as const)("remembers %s with laundryHalves=%s", (cadence, laundryHalves, expected) => {
     const staple: Staple = { ...STAPLES[0], cadence, laundryHalves, qty: 2 };
     const trip = makeTrip(LAUNDRY, [staple]);
     const result = editItem(trip, [staple], staple.id, {
       name: staple.name,
-      qty: 24,
+      qty: 25,
       timing: "main",
       scope: "remember",
     });
     expect(result.ok).toBe(true);
-    expect(qty(result.trip, staple.id)).toBe(24);
+    expect(qty(result.trip, staple.id)).toBe(25);
     expect(result.staples).toEqual([{ ...staple, qty: expected }]);
   });
 
