@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { SYNTHETIC_STAPLES, buildTripItems } from "@/domain/calc";
 import { DEFAULT_TRIP_CONFIG } from "@/features/trips/draft";
 import { TOILETRY_GROUP_ID } from "@/domain/toiletry-bag";
-import type { Staple } from "@/domain/trip";
+import { staple } from "./__fixtures__/staple";
 import {
   STAPLE_CUBES,
   canChooseSmart,
@@ -20,16 +20,6 @@ import {
   withCadence,
   withLaundry,
 } from "./staples-cubes";
-
-const staple = (patch: Partial<Staple>): Staple => ({
-  id: "x",
-  name: "X",
-  qty: 1,
-  cadence: "per trip",
-  category: "Other essentials",
-  packLast: false,
-  ...patch,
-});
 
 describe("cubes of a staple", () => {
   it("never lists the weather cube", () => {
@@ -54,6 +44,18 @@ describe("cubes of a staple", () => {
     ]);
     expect(sections.reduce((sum, s) => sum + s.staples.length, 0)).toBe(SYNTHETIC_STAPLES.length);
     expect(sections[1].staples.map((s) => s.name)).toContain("Toothbrush");
+  });
+
+  it("keeps stored order and independent section arrays across repeated calls", () => {
+    const first = staple({ id: "reader", cube: "tech" });
+    const moved = staple({ id: "rain", cube: "weather" });
+    const last = staple({ id: "adapter", cube: "tech" });
+    const input = Object.freeze([first, moved, last]);
+    const sections = groupByCube(input);
+    expect(sections.map((s) => s.staples)).toEqual([[], [], [first, last], [], [moved]]);
+    expect(sections[2].staples[0]).toBe(first);
+    sections[2].staples.pop();
+    expect(groupByCube(input)[2].staples).toEqual([first, last]);
   });
 });
 
@@ -143,7 +145,30 @@ describe("previewStaples", () => {
   const nightly = staple({ id: "meds", name: "Meds", cadence: "per night", qty: 2 });
   const smart = staple({ id: "nice-top", name: "Nice top", cadence: "smart", ...clothing });
   const all = [tees, bottoms, underwear, socks, laptop, nightly, smart];
-  const extras = [tees, bottoms, laptop, nightly, smart];
+
+  it("keeps zero-count cubes and returns zero totals without staples", () => {
+    const empty = previewStaples([], 4, true);
+    expect(empty).toMatchObject({ rows: [], total: 0, saves: 0 });
+    expect(empty.perCube.map(({ cube, items }) => [cube, items])).toEqual(
+      STAPLE_CUBES.map((cube) => [cube, 0]),
+    );
+  });
+
+  it("sums repeated cube rows and keeps the original staples and plain counts", () => {
+    const moved = staple({ id: "rain", qty: 3, cube: "weather" });
+    const input = Object.freeze([tees, moved, bottoms, laptop]);
+    const preview = previewStaples(input, 4, true);
+    expect(preview.rows.map(({ plain, qty }) => [plain, qty])).toEqual([
+      [4, 2],
+      [3, 3],
+      [4, 4],
+      [1, 1],
+    ]);
+    expect(preview.rows[1].staple).toBe(moved);
+    expect(preview.perCube.map((c) => c.items)).toEqual([6, 0, 1, 0, 3]);
+    expect(preview.total).toBe(10);
+    expect(preview.saves).toBe(2);
+  });
 
   // The preview must show what a real new trip STARTS with: the same builder, the same default preferences.
   it.each([1, 4, 10, 21])(

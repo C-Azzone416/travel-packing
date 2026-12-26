@@ -1,24 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { SYNTHETIC_STAPLES } from "@/domain/calc";
-import type { Staple } from "@/domain/trip";
-import {
-  categoryFor,
-  findDuplicate,
-  newStapleId,
-  sectionOf,
-  SECTIONS,
-  unitLabel,
-} from "./staples-view";
-
-const staple = (patch: Partial<Staple>): Staple => ({
-  id: "x",
-  name: "X",
-  qty: 1,
-  cadence: "per trip",
-  category: "Other essentials",
-  packLast: false,
-  ...patch,
-});
+import { staple } from "./__fixtures__/staple";
+import { categoryFor, findDuplicate, newStapleId, sectionOf, unitLabel } from "./staples-view";
 
 describe("sectionOf", () => {
   it.each([
