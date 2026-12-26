@@ -19,10 +19,17 @@ in the repository settings, is the owner's to change.
 
 **What these rules cannot do.** `npm run check:workflows` and its tests detect drift in this workflow. They **cannot stop a
 same-repository pull request from editing the workflow (and the check) and running its own version**, and GitHub gives such a run
-every repository-level and organization-level secret it asks for. So **repository-level secrets must not exist**: secrets belong
+every repository-level and organization-level secret it asks for. Such an edit can also raise its own `GITHUB_TOKEN` permissions:
+"read-only" is a property of the reviewed YAML, not a limit on an edited one. So **repository-level secrets must not exist**: secrets belong
 in the branch-restricted `preview` and `production` environments, which a pull request job cannot enter. Moving or removing any
 that remain is a separate owner step that this repo does not perform. Review every change that touches a workflow or a manifest
-as a credential change. A green `ci` on a pull request comes from that pull request's own files, so it is not evidence about a
+as a credential change.
+
+**Two workflow files only.** `.github/workflows` may hold `ci.yml` and `deploy-vercel.yml` and nothing else, because the rules
+read those two: `check:workflows` fails on any other file there. A new workflow (a production smoke check, say) is added to
+`WORKFLOW_FILES` in `src/tooling/workflow-check.ts` by its own pull request, deliberately, with the rules it needs.
+
+A green `ci` on a pull request comes from that pull request's own files, so it is not evidence about a
 change to the workflow or its checks; review is.
 
 **Pull requests into `main` (the tree bridge).** A PR into `main` (for example
@@ -151,7 +158,8 @@ The critical path is `mode` (46 s) then `e2e-build` (66 s) then the slower e2e j
 
 ## Guardrails
 
-`npm run check:workflows` (run in CI, with `actionlint`) fails when: an action is not pinned to a full SHA; `ci.yml` has a job
+`npm run check:workflows` (run in CI, with `actionlint`) fails when: `.github/workflows` holds anything but `ci.yml` and
+`deploy-vercel.yml`; the production green-CI step would count anything but a push run on `main`; an action is not pinned to a full SHA; `ci.yml` has a job
 outside the set above or changes its triggers; a job a pull request can reach gains a secret other than `GITHUB_TOKEN`, an
 environment, a write permission, a called workflow, a local action, an action outside the reviewed list, a Vercel command other than the locked CLI's install,
 `--version` and the offline Preview output scan, or a conditional step; a checkout keeps

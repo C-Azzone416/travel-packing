@@ -17,6 +17,28 @@ export function unpinnedActions(workflow: string): string[] {
   return problems;
 }
 
+/** The only files `.github/workflows` may hold. A new workflow is added here by its own reviewed change (#455). */
+export const WORKFLOW_FILES = ["ci.yml", "deploy-vercel.yml"] as const;
+
+/**
+ * The rules below read `ci.yml` and `deploy-vercel.yml`, so any other workflow could take a secret, an environment or write access
+ * on a pull request unchecked. `names` is everything in the directory. Returns the broken rules (empty when fine).
+ */
+export function workflowDirProblems(names: readonly string[]): string[] {
+  const allowed: readonly string[] = WORKFLOW_FILES;
+  return [
+    ...names
+      .filter((name) => !allowed.includes(name))
+      .map(
+        (name) =>
+          `.github/workflows/${name}: not an allowed workflow file (only ${allowed.join(" and ")})`,
+      ),
+    ...allowed
+      .filter((name) => !names.includes(name))
+      .map((name) => `.github/workflows/${name} is missing`),
+  ];
+}
+
 /**
  * Every update entry in .github/dependabot.yml must open its PRs against develop (#225). Dependabot defaults to the repository's
  * default branch, main, which would skip develop, the review gates and the Preview. A plain text scan of the entries.
@@ -232,6 +254,8 @@ export function checkDeployWorkflow(workflow: string): string[] {
     problems.push("the CI check must guard the manual (production) run");
   if (!/scripts\/require-ci\.ts/.test(requireCi))
     problems.push("the CI check must run scripts/require-ci.ts");
+  if (!/^ *run: npx tsx scripts\/require-ci\.ts "\$GITHUB_SHA"$/m.test(requireCi))
+    problems.push("the CI check must pass only the commit, so that only a push run on main counts");
 
   // #455 stage 3a: this workflow holds no package credential at all. Production installs anonymously through the one reviewed helper
   // (the pinned step below), for Preview and Production alike. Dependency lifecycle scripts run later, and Vercel's own install is disabled.

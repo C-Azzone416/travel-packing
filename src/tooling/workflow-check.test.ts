@@ -5,6 +5,7 @@ import { describe, expect, it } from "vitest";
 import {
   ALIAS_HEAD_STEP,
   checkCiWorkflow,
+  workflowDirProblems,
   checkDeployWorkflow,
   checkVercelConfig,
   checkVercelCliLock,
@@ -45,6 +46,18 @@ describe("the real workflows", () => {
       expect(unpinnedActions(readFileSync(join(DIR, file), "utf8"))).toEqual([]);
     },
   );
+
+  it("the workflow directory holds only the two checked files (#455)", () => {
+    expect(workflowDirProblems(readdirSync(DIR).filter((name) => name !== ".DS_Store"))).toEqual(
+      [],
+    );
+    expect(workflowDirProblems(["ci.yml", "deploy-vercel.yml", "prod-smoke.yml"])).toEqual([
+      expect.stringContaining("prod-smoke.yml: not an allowed workflow file"),
+    ]);
+    expect(workflowDirProblems(["ci.yml"])).toEqual([
+      ".github/workflows/deploy-vercel.yml is missing",
+    ]);
+  });
 
   it("deploy-vercel.yml keeps its safety contract", () => {
     expect(checkDeployWorkflow(deploy)).toEqual([]);
@@ -322,6 +335,14 @@ describe("checkDeployWorkflow: each rule fails when its line is broken", () => {
       /require-ci/,
     ],
     ["a pull request trigger", mutate("on:\n", "on:\n  pull_request:\n"), /pull request/],
+    [
+      "the production gate accepting any event",
+      mutate(
+        'scripts/require-ci.ts "$GITHUB_SHA"',
+        'scripts/require-ci.ts --any-event "$GITHUB_SHA"',
+      ),
+      /only a push run on main counts/,
+    ],
     ["inherited secrets", `${deploy}\n    secrets: inherit\n`, /inherited/],
     [
       "a production build that does not force screenshots off",
@@ -1618,7 +1639,7 @@ describe("checkCiWorkflow", () => {
 
   // #455: every way a job a pull request can reach could gain something to steal or a way to change something.
   describe.each(PR_JOBS)("#455: the PR-reachable %s job may not gain", (job) => {
-    it.each([
+    it.each<[string, () => string, RegExp]>([
       ["a secret", () => inSteps(job, "echo ${{ secrets.VERCEL_TOKEN }}"), secret],
       ["a bracket-form secret", () => inSteps(job, "echo ${{ secrets['VERCEL_TOKEN'] }}"), secret],
       ["a bracket-form GITHUB_TOKEN", () => inSteps(job, "echo ${{ secrets['X'] }}"), secret],
@@ -1669,14 +1690,11 @@ describe("checkCiWorkflow", () => {
         "npx vercel",
         "npx --yes vercel@latest --prod",
         "tools/vercel-cli/node_modules/.bin/vercel --version && vercel --prod",
-      ].map(
-        (command) =>
-          [
-            `the command "${command}"`,
-            () => inSteps(job, command),
-            /may deploy or talk to Vercel/,
-          ] as const,
-      ),
+      ].map((command): [string, () => string, RegExp] => [
+        `the command "${command}"`,
+        () => inSteps(job, command),
+        /may deploy or talk to Vercel/,
+      ]),
       [
         "a Vercel command inside a run block",
         () => inSteps(job, "|\n          name: x; vercel --prod"),
@@ -1687,14 +1705,11 @@ describe("checkCiWorkflow", () => {
         `peaceiris/actions-gh-pages@${"a".repeat(40)}`,
         `actions/deploy-pages@${"a".repeat(40)}`,
         "docker://alpine:3",
-      ].map(
-        (action) =>
-          [
-            `the action ${action.split("@")[0]}`,
-            () => inJob(job, "    steps:\n", `    steps:\n      - uses: ${action}\n`),
-            /may use only these actions/,
-          ] as const,
-      ),
+      ].map((action): [string, () => string, RegExp] => [
+        `the action ${action.split("@")[0]}`,
+        () => inJob(job, "    steps:\n", `    steps:\n      - uses: ${action}\n`),
+        /may use only these actions/,
+      ]),
     ])("%s", (_name, mutant, message) => {
       expect(checkCiWorkflow(mutant()).join("\n")).toMatch(message);
     });
