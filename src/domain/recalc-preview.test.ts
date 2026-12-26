@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { calculateSuggestions as suggest } from "./calc";
 import { editItem, recalculateSuggestions, removeTripItem } from "./item-ops";
 import { configsEqual, previewRecalculation } from "./recalc-preview";
@@ -92,7 +92,13 @@ describe("previewRecalculation: it is the recalculation, described", () => {
     (_index, config) => {
       let trip = makeTrip();
       trip = pack(trip, "underwear", 3);
-      const preview = previewRecalculation(trip, config, suggest);
+      const calculate = vi.fn(suggest);
+      const preview = previewRecalculation(trip, config, calculate);
+      expect(calculate).toHaveBeenCalledExactlyOnceWith({
+        ...config,
+        start: trip.start,
+        end: trip.end,
+      });
       expect(preview.next).toEqual(recalculateSuggestions(trip, config, suggest));
     },
   );
@@ -221,6 +227,35 @@ describe("previewRecalculation: the user's own work stays", () => {
     expect(preview.added.map((line) => line.id)).not.toContain("nice-shoes");
     expect(preview.suppressed).toEqual([{ id: "nice-shoes", name: "Dress shoes" }]);
     expect(preview.next.suppressedSuggestions).toEqual({ "nice-shoes": true });
+  });
+
+  it("names suppressed rows in removal order from the same calculation, then memory, then id", () => {
+    const trip = makeTrip(
+      {
+        suppressedSuggestions: {
+          "nice-undergarments": true,
+          "nice-shoes": true,
+          "nice-top": false,
+          "nice-makeup": true,
+        },
+        suggestionMemory: {
+          "nice-shoes": manual("nice-shoes", "Old shoes", 1),
+          "nice-makeup": manual("nice-makeup", "Evening kit", 1),
+        },
+      },
+      { ...CONFIG, niceAttire: false },
+    );
+    const calculated = suggest({ ...CONFIG, start: trip.start, end: trip.end });
+    calculated.items.find((entry) => entry.id === "nice-shoes")!.name = "Evening flats";
+    const calculate = vi.fn(() => calculated);
+    const preview = previewRecalculation(trip, CONFIG, calculate);
+    expect(calculate).toHaveBeenCalledTimes(1);
+    expect(preview.suppressed).toEqual([
+      { id: "nice-undergarments", name: "nice-undergarments" },
+      { id: "nice-shoes", name: "Evening flats" },
+      { id: "nice-makeup", name: "Evening kit" },
+    ]);
+    expect(preview.added.map((line) => line.id)).toEqual(["nice-top", "nice-bottom"]);
   });
 
   it("turning Nice outfits off removes the nice items, with a packed or edited one flagged; turning it back on restores them with their packed counts", () => {

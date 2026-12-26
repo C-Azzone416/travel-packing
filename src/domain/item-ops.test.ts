@@ -751,6 +751,29 @@ describe("recalculateSuggestions", () => {
     expect(byId(off, "nice-makeup")).toBeDefined();
   });
 
+  it("places suggestions in calculator order before retained items in trip order", () => {
+    const scarf = item("scarf", "Scarf", "Accessories", 1);
+    const camera = item("camera", "Camera", "Tech", 1);
+    const tops: TripItem = { ...item("tops", "Tops", "Clothing", 7), packed: 6, cube: "misc" };
+    const trip = makeTrip({
+      items: [scarf, tops, camera],
+      suggestionMemory: { tops: { ...tops, packed: 1, cube: "clothing" } },
+    });
+    const config = { ...CONFIG, laundry: true };
+    const calculated = suggest({ ...config, start: trip.start, end: trip.end });
+    const snapshot = structuredClone({ trip, config, calculated });
+    const next = checked(recalculateSuggestions(trip, config, () => calculated));
+    expect(next.items.map((entry) => entry.id)).toEqual([
+      ...calculated.items.map((entry) => entry.id),
+      "scarf",
+      "camera",
+    ]);
+    expect(byId(next, "tops")).toMatchObject({ qty: 4, packed: 4, cube: "misc" });
+    expect(next.suggestionMemory.tops).toEqual(tops);
+    expect(next.suggestionMemory.tops).not.toBe(tops);
+    expect({ trip, config, calculated }).toEqual(snapshot);
+  });
+
   it("does not mutate its input", () => {
     const trip = makeTrip();
     const snapshot = structuredClone(trip);

@@ -12,6 +12,7 @@ import {
 } from "./readiness";
 import { TOILETRY_GROUP_ID, toiletryItems } from "./toiletry-bag";
 import { stapleContext, stapleQuantity } from "./calc/staples";
+import type { Suggestion } from "./calc/suggestions";
 import { nightsFor } from "./calc/daily-days";
 import { CUBES, DEFAULT_MORNING_OF_CUBES, isCube, itemCube, type Cube } from "./cubes";
 import { canonicalItemId } from "./item-identity";
@@ -227,6 +228,15 @@ export function recalculateSuggestions<T extends Trip>(
   nextConfig: TripConfig,
   suggest: SuggestFn,
 ): T {
+  return recalculateWithSuggestions(trip, nextConfig, suggest).next;
+}
+
+/** Include the raw suggestions so the preview can name even the ones suppressed during the merge. */
+export function recalculateWithSuggestions<T extends Trip>(
+  trip: T,
+  nextConfig: TripConfig,
+  suggest: SuggestFn,
+): { next: T; suggestions: readonly Suggestion[] } {
   const oldItems = trip.items;
   const oldSignature = toiletrySignature(trip);
   const suppressed = trip.suppressedSuggestions;
@@ -265,33 +275,27 @@ export function recalculateSuggestions<T extends Trip>(
   // bottoms beside it. The weather review offers new counts for the split lines instead (epic #107 §4).
   const weatherClothing = oldItems.some((entry) => WEATHER_CLOTHING_IDS.has(entry.id));
 
-  const nextSuggested = calculated.items
-    .filter((suggestion) => !(weatherClothing && ["tops", "bottoms"].includes(suggestion.id)))
-    .map((suggestion): TripItem => {
-      const template: TripItem = {
-        id: suggestion.id,
-        name: suggestion.name,
-        category: suggestion.category,
-        qty: suggestion.qty,
-        packed: 0,
-        section: "main",
-        ...(suggestion.optional ? { optional: true } : {}),
-        ...(suggestion.groupId ? { groupId: suggestion.groupId } : {}),
-      };
-      return template;
-    })
-    .filter((template) => {
-      if (suppressed[template.id]) return false;
-      const identity = canonicalItemId(template.id);
-      return !nonCalculated.some((entry) => canonicalItemId(entry.id) === identity);
-    })
-    .map((template): TripItem => {
-      const identity = canonicalItemId(template.id);
-      const existing = oldItems.find((entry) => canonicalItemId(entry.id) === identity);
-      const source =
-        existing ?? Object.values(memory).find((entry) => canonicalItemId(entry.id) === identity);
-      if (!source) return template;
-      const merged: TripItem = { ...template };
+  const nextSuggested: TripItem[] = [];
+  for (const suggestion of calculated.items) {
+    if (weatherClothing && (suggestion.id === "tops" || suggestion.id === "bottoms")) continue;
+    if (suppressed[suggestion.id]) continue;
+    const identity = canonicalItemId(suggestion.id);
+    const matches = (entry: TripItem) => canonicalItemId(entry.id) === identity;
+    if (nonCalculated.some(matches)) continue;
+
+    const existing = oldItems.find(matches);
+    const source = existing ?? Object.values(memory).find(matches);
+    const merged: TripItem = {
+      id: suggestion.id,
+      name: suggestion.name,
+      category: suggestion.category,
+      qty: suggestion.qty,
+      packed: 0,
+      section: "main",
+      ...(suggestion.optional ? { optional: true } : {}),
+      ...(suggestion.groupId ? { groupId: suggestion.groupId } : {}),
+    };
+    if (source) {
       if (source.userEdited || !existing) {
         merged.name = source.name;
         merged.qty = source.qty;
@@ -306,14 +310,14 @@ export function recalculateSuggestions<T extends Trip>(
         merged.stapleCadence = "smart";
       }
       merged.packed = Math.min(source.packed || 0, merged.qty);
-      if (template.optional || source.optional) merged.optional = true;
-      else delete merged.optional;
+      if (source.optional) merged.optional = true;
       if (source.cube) merged.cube = source.cube;
-      const groupId = source.groupId ?? template.groupId;
+      const groupId = source.groupId ?? suggestion.groupId;
       if (groupId) merged.groupId = groupId;
       else delete merged.groupId;
-      return merged;
-    });
+    }
+    nextSuggested.push(merged);
+  }
 
   const recalculated: T = {
     ...trip,
@@ -324,8 +328,13 @@ export function recalculateSuggestions<T extends Trip>(
     dailyDays: calculated.dailyDays,
   };
   const bagInvalidated = oldSignature !== toiletrySignature(recalculated);
-  const next = bagInvalidated ? { ...recalculated, toiletryBagPacked: false } : recalculated;
-  return revokeReadyForChange(next, "recalculate").trip;
+  const afterBagCheck = bagInvalidated
+    ? { ...recalculated, toiletryBagPacked: false }
+    : recalculated;
+  return {
+    next: revokeReadyForChange(afterBagCheck, "recalculate").trip,
+    suggestions: calculated.items,
+  };
 }
 
 export interface ToiletryItemInput {
