@@ -7,6 +7,7 @@ import {
   normaliseName,
   tripItemsFromList,
   type SavedList,
+  type SavedListItem,
 } from "./saved-lists";
 import { TOILETRY_GROUP_ID } from "./toiletry-bag";
 
@@ -243,6 +244,15 @@ describe("listCollisions (#170, the apply-time safety check)", () => {
 
   it("reports nothing when the trip has no items yet, even if the list repeats a row inside itself", () => {
     expect(listCollisions([], beach)).toEqual([]);
+  });
+
+  it("still rejects a missing list row when the trip has no items", () => {
+    const sparse = { ...beach, items: new Array<SavedListItem>(1) };
+    expect(() => listCollisions([], sparse)).toThrow(TypeError);
+  });
+
+  it("reports nothing when the list has no items", () => {
+    expect(listCollisions([draftItem("Towel", "Other essentials")], list("empty", []))).toEqual([]);
   });
 
   it("orders groups by the list and keeps existing rows first, even with an empty list id", () => {

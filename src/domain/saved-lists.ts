@@ -127,10 +127,10 @@ export function tripItemsFromList(list: SavedList): TripItem[] {
  * decided those when the list was saved ("keep both" is allowed), so they never prompt again.
  */
 export function listCollisions(existing: readonly TripItem[], list: SavedList): DuplicateGroup[] {
-  if (existing.length === 0 || list.items.length === 0) return [];
   const plannedByKey = new Map<string, TripItem[]>();
   for (const item of tripItemsFromList(list))
     addToGroup(plannedByKey, duplicateKey(item.name, item.category), item);
+  if (plannedByKey.size === 0) return [];
 
   const matches = new Map<string, PlannedItem[]>();
   existing.forEach((item) => {
