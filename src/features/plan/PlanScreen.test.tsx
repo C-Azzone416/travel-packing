@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import { lazy } from "react";
 import { beforeEach, describe, expect, it, onTestFinished, vi, type Mock } from "vitest";
 import { SYNTHETIC_STAPLES } from "@/domain/calc";
 import { LOCATIONS } from "@/domain/locations";
@@ -908,6 +909,59 @@ describe("the map", () => {
     expect(await screen.findByTestId("map")).toBeTruthy();
     await user.click(screen.getByRole("button", { name: /From: Seattle/ }));
   });
+
+  // The server action streams its element, so it can arrive with a part still missing. `lazy` is how React sees that part.
+  function streamedMap(id: string) {
+    let arrive = () => {};
+    const rest = new Promise<{ default: () => React.JSX.Element }>((resolve) => {
+      arrive = () => resolve({ default: () => <div data-testid={id} /> });
+    });
+    const Rest = lazy(() => rest);
+    return { node: <Rest />, arrive: () => act(async () => arrive()) };
+  }
+
+  // #657: a half-arrived map must not hold up clicks, whether or not a map is already drawn.
+  it.each(["first", "replacement"])(
+    "takes clicks while a %s map is still streaming, and lets a newer map win",
+    async (which) => {
+      const location = { ...place("us-wa-seattle"), latitude: 47.61, longitude: -122.33 };
+      const fly = streamedMap("map-fly");
+      const drive = streamedMap("map-drive");
+      const renderMap = vi.fn<RenderMap>(async ({ mode }) =>
+        mode === "drive" ? drive.node : mode === "fly" ? fly.node : <div data-testid="map-other" />,
+      );
+      const asked = async (mode: string) => {
+        await waitFor(() => expect(renderMap.mock.lastCall?.[0].mode).toBe(mode));
+        await act(async () => {});
+      };
+      const radio = (name: string) => screen.getByRole<HTMLInputElement>("radio", { name });
+      const { user } = await setup({ renderMap }, { memory: { homeCity: { location } } });
+      await chooseDestination(user, "lon", /England/);
+      await user.click(next());
+      setDates("2026-11-12", "2026-11-22");
+      await user.click(next());
+      await asked("fly");
+
+      if (which === "replacement") {
+        await fly.arrive();
+        expect(screen.getByTestId("map-fly").closest("[data-map-ready]")).toBeTruthy();
+        await user.click(radio("Drive"));
+        await asked("drive");
+        // The old map stays, not marked as current, until the new one is complete.
+        expect(screen.getByTestId("map-fly").closest("[data-map-ready]")).toBeNull();
+      }
+
+      await user.click(radio("Train or other"));
+      expect(radio("Train or other").checked).toBe(true);
+
+      // The newer map replaces the unfinished one, which changes nothing if it completes later.
+      await asked("other");
+      expect(await screen.findByTestId("map-other")).toBeTruthy();
+      await (which === "first" ? fly : drive).arrive();
+      expect(screen.getByTestId("map-other").closest("[data-map-ready]")).toBeTruthy();
+      expect(screen.queryByTestId(which === "first" ? "map-fly" : "map-drive")).toBeNull();
+    },
+  );
 
   async function runMapRetries(renderMap: Mock<RenderMap>) {
     const location = { ...place("us-wa-seattle"), latitude: 1, longitude: 2 };
