@@ -17,7 +17,8 @@ reviewed credential-isolation design; otherwise it will fail closed because depe
    [Production release gate](#production-release-gate). Everything below runs in the `deploy` job, in the GitHub
    environment the gate chose.
 1. **Preview:** CI already passed on this exact push (the caller's `needs: ci`). **Production:** a single look, with no waiting
-   (`scripts/require-ci.ts`): the latest `ci` run on the typed commit must be complete and green, or the run stops.
+   (`scripts/require-ci.ts`): the latest `ci` **push run on `main`** for the typed commit must be complete and green, or the
+   run stops. A pull request run for the same commit (a back-merge) does not count (#455).
    The same check is available to anyone before a merge: `npm run ci:gate -- <pr number or full sha>`.
 2. `vercel pull` for the target, then the five build settings that decide which builder `vercel build` uses (framework, build command,
    output directory, root directory, install command; settings only, never the ids) are printed to the log. The repo's `vercel.json` names the framework (`nextjs`) and sets the install command to the empty string: the dedicated root install already populated `node_modules`, so the Vercel/Next compilation cannot run a second package install. The four write-only Vercel Secrets are then written into the pulled file from the selected GitHub environment (see [Deploy secrets](#deploy-secrets)). Then `scripts/check-deploy-env.ts` checks the
@@ -118,12 +119,13 @@ remaining controls are that only the two Vercel steps (pull and deploy) read it,
 else in the job sees it (`npm run check:workflows` enforces the first). Use a token limited to this one project if
 Vercel offers that on your plan, and rotate it if it may have been exposed.
 
-GitHub repository **secret** `PRODUCTION_DB_HOST` — the production database's bare host name, such as
+Secret `PRODUCTION_DB_HOST`, stored **in each GitHub environment (`preview` AND `production`), never at repository level**
+(no secret is repository-level, #455) — the production database's bare host name, such as
 `ep-xxxx.us-east-2.aws.neon.tech` (not a URL). Previews refuse to deploy if their database has this host. It is a
 secret only so the run log masks it: GitHub prints every step's `env:` values in the log and masks secrets alone, so a
 variable would show the production host (and, for `PREVIEW_SEED_OWNER_ID`, the preview owner's user id) on every step.
-If `PRODUCTION_DB_HOST` already exists as a repository variable, create the secret with the same value and delete the
-variable. `PREVIEW_DB_HOST` stays a variable: it is the preview host, which is fine to print.
+If `PRODUCTION_DB_HOST` exists as a repository variable or repository secret, create the two environment secrets with the
+same value and delete it. `PREVIEW_DB_HOST` stays a variable: it is the preview host, which is fine to print.
 
 GitHub **environment `preview`**:
 
@@ -276,7 +278,7 @@ GitHub's required reviewers are not available on this plan, so the gate is expli
 - The owner check is on the GitHub **account**. It stops other people. It does not stop anything that holds the owner's
   own credentials (for example an agent session signed in as the owner), and the typed SHA is a safeguard against
   mistakes, not proof that a human typed it. Treat the owner's GitHub login and tokens as the production key.
-- After the gate, the run still checks (once, without waiting) that CI is green on that commit, checks the Vercel variables and that
+- After the gate, the run still checks (once, without waiting) that the newest `ci` push run on `main` for that commit is green, checks the Vercel variables and that
   `DATABASE_URL_UNPOOLED` is production's own database, migrates, stages and verifies. It never seeds production.
 
 To release: merge to `main` (by the normal reviewed path), complete the checks under
