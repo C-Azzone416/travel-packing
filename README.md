@@ -33,6 +33,10 @@ needs no package-registry token. Provenance, licence and the update procedure: [
 | `npm run db:migrate:remote`      | Apply pending migrations over one direct connection (`DATABASE_URL_UNPOOLED`); not run by CI                                                                                                                                                                                                                                                                                                                                                                                          |
 | `npm run db:migrate`             | Apply all migrations to an empty in-memory Postgres, roll back, and re-apply (no real database)                                                                                                                                                                                                                                                                                                                                                                                       |
 
+CI: a ready pull request into `develop` runs the full validation (checks, unit tests, builds, phone and desktop e2e) with anonymous
+installs, no secrets and no deploy; a draft runs the cheap checks only and stays red. A push to `develop` validates again, then
+deploys Preview. Details, including what these rules cannot protect against: [docs/ci.md](docs/ci.md).
+
 Fresh clone check: `npm ci && npm run lint && npm run typecheck && npm run test:coverage && npm run build`.
 
 ## Folder conventions

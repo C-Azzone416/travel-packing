@@ -768,14 +768,88 @@ export function ciJob(workflow: string, name: string): string | null {
   return job === null ? null : job.replace(/^\s*#.*\n?/gm, "");
 }
 
+/** The only triggers `ci.yml` may have: no path or branch filter that would skip a develop PR, and no privileged event. */
+export const CI_TRIGGERS = [
+  "on:",
+  "  pull_request:",
+  "    branches:",
+  "      - develop",
+  "      - main",
+  "    types: [opened, synchronize, reopened, ready_for_review]",
+  "  push:",
+  "    branches:",
+  "      - develop",
+  "      - main",
+].join("\n");
+
+/** #455: the events the install jobs run for. A pull request into main is excluded (it has the tree bridge). */
+const INSTALL_EVENTS =
+  "(github.event_name == 'pull_request' && github.base_ref == 'develop') || (github.event_name == 'push' && (github.ref == 'refs/heads/develop' || github.ref == 'refs/heads/main') && github.ref_protected)";
+
+/** Any mention of the secrets context but `secrets.GITHUB_TOKEN`: dot, bracket, `toJSON(secrets)` and `secrets:` forms alike. */
+const OTHER_SECRET = /\bsecrets\b(?!\.GITHUB_TOKEN\b)/i;
+
+/** A plain step or artifact name with no expression in it is prose ("scan for secrets"), not a use of the context. */
+const withoutPlainNames = (text: string) =>
+  text.replace(/^[ \t]*(?:- )?name:(?!.*\$\{\{).*$/gm, "");
+
+/**
+ * #455. Everything in `ci.yml` a pull request can reach, which is all of it but the push-only deploy job, must hold nothing to
+ * steal and be able to change nothing: no secret, environment, write permission, privileged trigger, deploy or called workflow.
+ * This detects drift in reviewed YAML. It cannot stop a pull request from editing the workflow and this check together.
+ */
+function prReachableProblems(workflow: string): string[] {
+  const problems: string[] = [];
+  const text = workflow.replace(/^\s*#.*\n?/gm, "");
+  const reachable = text.replace(/^ {2}deploy:[ \t]*\n(?:(?: {4}.*|[ \t]*)(?:\n|$))*/m, "");
+
+  const triggers = /^on:\n(?:(?: .*)?\n)*/m.exec(text)?.[0].replace(/\n\s*$/gm, "");
+  if (triggers?.trimEnd() !== CI_TRIGGERS)
+    problems.push("ci's triggers must be exactly pull_request and push on develop and main");
+  if (/\b(?:pull_request_target|workflow_run)\b/.test(text))
+    problems.push("ci must not use privileged pull_request_target or workflow_run triggers");
+  if (OTHER_SECRET.test(withoutPlainNames(reachable)))
+    problems.push("no pull request job may reach a secret other than GITHUB_TOKEN");
+  if (/(?:^|[\s{,])["']?environment["']?[ \t]*:/m.test(text))
+    problems.push("ci must not use any environment");
+  if (!/^permissions:\n {2}contents: read\n(?! )/m.test(text))
+    problems.push("ci's workflow permissions must be exactly contents: read");
+  if (/:[ \t]*["']?write\b|\bwrite-all\b/.test(text))
+    problems.push("ci must not grant any write permission");
+  if (
+    /^ {4}["']?uses["']?[ \t]*:/m.test(reachable) ||
+    /uses["']?[ \t]*:[ \t]*["']?\.\//.test(reachable)
+  )
+    problems.push("only the deploy job may call a reusable workflow or a local action");
+  if (
+    /deploy-vercel|\bvercel[ \t]+(?:deploy|promote|alias|pull|rollback|env|remove)\b/.test(
+      reachable,
+    )
+  )
+    problems.push("no pull request job may deploy or talk to Vercel");
+  const jobsBlock = text
+    .slice(text.search(/^jobs:/m))
+    .split("\n")
+    .slice(1);
+  if (
+    jobsBlock.some((line) => /^(?: {0,2})\S/.test(line) && !/^ {2}[A-Za-z0-9_-]+:\s*$/.test(line))
+  )
+    problems.push("every job must be declared as a plain block, with nothing after the jobs");
+  for (const step of reachable.split(/^(?= {6}- )/m))
+    if (/uses:\s*actions\/checkout@/.test(step) && !/^ {10}persist-credentials: false$/m.test(step))
+      problems.push("every checkout must set persist-credentials: false");
+  return problems;
+}
+
 /**
  * What must be true of `.github/workflows/ci.yml` (#91, #98). Returns the broken rules (empty when fine).
  * The shape: parallel jobs (checks, unit, the production builds, one e2e build shared by phone and desktop e2e on separate
  * runners), one required summary job named `ci` that needs them all, a mode job every heavy job waits for, gitleaks in the
- * public scan, and a native-`needs` deploy on develop pushes only.
+ * public scan, the real jobs on pull requests into develop with no secret or environment (#455), and a native-`needs` deploy on
+ * develop pushes only.
  */
 export function checkCiWorkflow(workflow: string): string[] {
-  const problems: string[] = [];
+  const problems: string[] = prReachableProblems(workflow);
   const jobsStart = workflow.search(/^jobs:/m);
   const jobs = [...workflow.matchAll(/^ {2}([A-Za-z0-9_-]+):\s*$/gm)]
     .filter((match) => (match.index ?? 0) > jobsStart)
@@ -794,8 +868,6 @@ export function checkCiWorkflow(workflow: string): string[] {
     problems.push("marking a draft ready must run CI (ready_for_review)");
   if (/^\s*workflow_dispatch:/m.test(workflow.slice(0, jobsStart)))
     problems.push("ci.yml must not be dispatchable by hand");
-  if (/^\s*(pull_request_target|workflow_run):/m.test(workflow.slice(0, jobsStart)))
-    problems.push("ci must not use privileged pull_request_target or workflow_run triggers");
   if (/^\s*permissions:\s*(read-all|write-all)/m.test(workflow))
     problems.push("ci must not grant blanket repository token permissions");
 
@@ -803,25 +875,17 @@ export function checkCiWorkflow(workflow: string): string[] {
     /^permissions:\n((?: {2}.*\n)*)/m.exec(workflow.slice(0, jobsStart))?.[1] ?? "";
   if (/^ {2}packages:\s*/m.test(permissionBlock))
     problems.push("ci must not grant the repository token package access");
-  // #455. The entire credential-bearing job must be absent on every PR. This
-  // catches policy drift in reviewed YAML, not secret placement or old reruns.
-  const pushOnly =
-    "github.event_name == 'push' && (github.ref == 'refs/heads/develop' || github.ref == 'refs/heads/main') && github.ref_protected";
+  // #455. The install jobs run for develop pull requests and develop/main pushes, with an anonymous install and no environment.
   const rootInstall = ["- name: Install", "run: npm ci --ignore-scripts"];
-  // #455: the environment binding stays as a harmless develop/main boundary (no deployment object). It holds no secret any job reads.
-  const environment =
-    "    environment:\n      name: reviewed-package-ci\n      deployment: false\n";
   for (const name of ["mode", "checks", ...HEAVY_JOBS]) {
     const job = body(name) ?? "";
-    if (!job.includes(environment))
-      problems.push(
-        `${name} must use exactly the reviewed-package-ci environment with deployment: false`,
-      );
     const heavy = name !== "mode" && name !== "checks";
-    const condition = heavy ? pushOnly + " && needs.mode.outputs.mode == 'full'" : pushOnly;
+    const condition = heavy
+      ? `(${INSTALL_EVENTS}) && needs.mode.outputs.mode == 'full'`
+      : INSTALL_EVENTS;
     if (/^ {4}if: (.*)$/m.exec(job)?.[1] !== condition)
       problems.push(
-        `${name} job must run only ${heavy ? "in full mode " : ""}on develop/main pushes`,
+        `${name} job must run only ${heavy ? "in full mode " : ""}on develop pull requests and develop/main pushes`,
       );
     if (
       stepsOf(job, "run: npm ci --ignore-scripts\n").length !== 1 ||
@@ -854,8 +918,6 @@ export function checkCiWorkflow(workflow: string): string[] {
     problems.push("ci must not reference any package credential or NODE_AUTH_TOKEN");
   if (/FRAMEBRIAR_PACKAGES_TOKEN/.test(workflow))
     problems.push("the retired repository package secret must not be referenced by ci");
-  if ((workflow.match(/^\s*environment:/gm) ?? []).length !== 6)
-    problems.push("only the six trusted root install jobs may use an environment");
   for (const name of jobs)
     if (/^ {6}packages:\s*/m.test(body(name) ?? ""))
       problems.push(`${name}'s explicit permissions must not grant package access`);
@@ -872,7 +934,7 @@ export function checkCiWorkflow(workflow: string): string[] {
     const job = body(name) ?? "";
     if (!/^ {4}timeout-minutes:\s*\d+/m.test(job))
       problems.push(`the ${name} job needs a timeout-minutes`);
-    if (/secrets\.(?!GITHUB_TOKEN\b)/.test(job))
+    if (OTHER_SECRET.test(withoutPlainNames(job).replace(/secrets:\s*inherit/g, "")))
       problems.push(`the ${name} job must read no secret but GITHUB_TOKEN`);
     if (/secrets:\s*inherit/.test(job)) problems.push(`the ${name} job must not inherit secrets`);
     if (/continue-on-error/.test(job))
@@ -1122,7 +1184,7 @@ export function checkCiWorkflow(workflow: string): string[] {
   if (/--shard|workers/.test(e2e))
     problems.push("the e2e job runs its project whole, on one worker");
 
-  // A job that runs AFTER a job which can be skipped (a heavy job, in quick or reused mode) gets an implicit success() unless its
+  // A job that runs AFTER a job which can be skipped (a heavy job in quick mode, or the bridge on a push) gets an implicit success() unless its
   // if names a status function, and that is false when any ancestor was skipped. Only `ci` and `deploy` do that on purpose.
   const needsOf = new Map(jobs.map((name) => [name, jobNeeds(body(name) ?? "")]));
   const ancestors = (name: string, seen = new Set<string>()): Set<string> => {
@@ -1144,6 +1206,13 @@ export function checkCiWorkflow(workflow: string): string[] {
       );
   }
 
+  // A skipped step leaves its job green, so no step a pull request reaches may be conditional except to run after a failure.
+  for (const name of jobs.filter((job) => job !== "deploy")) {
+    const conditions = (body(name) ?? "").matchAll(/^(?: {6}- | {8})if:\s*(.*)$/gm);
+    if ([...conditions].some((match) => match[1] !== "always()"))
+      problems.push(`no step in the ${name} job may be skipped (only if: always() is allowed)`);
+  }
+
   // The summary: the one required check.
   const ci = body("ci") ?? "";
   const needs = jobNeeds(ci);
@@ -1156,25 +1225,33 @@ export function checkCiWorkflow(workflow: string): string[] {
   if (/^ {4}if:/m.test(ci) && !/^ {4}if:\s*always\(\)\s*$/m.test(ci))
     problems.push("the ci job must not be skippable");
   const script = stepScript(ci, "Every job must have succeeded");
-  if (!script.includes('[ "$GITHUB_EVENT_NAME" = push ] || fail'))
-    problems.push("the ci summary must reject PRs until protected validation is available");
+  if (
+    !/^ {10}NEEDS: \$\{\{ toJSON\(needs\) \}\}$/m.test(ci) ||
+    !/^ {10}MODE: \$\{\{ needs\.mode\.outputs\.mode \}\}$/m.test(ci)
+  )
+    problems.push("the ci summary must read the real job results and mode");
+  const developOnly = 'pull_request) [ "$GITHUB_BASE_REF" = develop ] || fail';
+  if (!script.includes(developOnly) || !script.includes('*) fail "unexpected event"'))
+    problems.push("the ci summary may validate only a push or a pull request into develop");
   if (
     !script.includes(
       'if [ "$GITHUB_EVENT_NAME" = pull_request ] && [ "$GITHUB_BASE_REF" = main ] && [ "$(result bridge)" = success ]; then',
     ) ||
-    script.indexOf("= pull_request ]") > script.indexOf('[ "$GITHUB_EVENT_NAME" = push ] || fail')
+    script.indexOf("= pull_request ]") > script.indexOf(developOnly)
   )
     problems.push("the ci summary may pass a pull request only into main with a successful bridge");
-  for (const piece of ["quick)", "full)", "reused)", "fail"])
+  for (const piece of ["quick)", "full)", "fail"])
     if (!script.includes(piece))
       problems.push(`the ci summary must handle ${piece.replace(")", "")}`);
+  if (/\breused\b/.test(script))
+    problems.push("the ci summary must not accept skipped heavy jobs (no reused mode)");
 
   const deploy = body("deploy");
   if (deploy) {
     if (!jobNeeds(deploy).includes("ci") || jobNeeds(deploy).length !== 1)
       problems.push("the deploy job must need ci, and only ci");
     // The condition is exactly these terms, joined by &&. A status function is required: without one the job gets an implicit
-    // success() that fails when any ancestor was skipped, and a reused push skips the heavy jobs behind `ci` (#105).
+    // success() that fails when any ancestor was skipped, and a push skips the bridge job behind `ci` (#105).
     const condition = (/^ {4}if:\s*(.*)$/m.exec(deploy)?.[1] ?? "")
       .replace(/^\$\{\{\s*/, "")
       .replace(/\s*\}\}$/, "")
@@ -1183,7 +1260,7 @@ export function checkCiWorkflow(workflow: string): string[] {
     if (condition.includes("||")) problems.push("the deploy job's condition must not use ||");
     if (!terms.includes("!cancelled()") && !terms.includes("always()"))
       problems.push(
-        "the deploy job needs a status function (!cancelled()) in its if, or a reused push (heavy jobs skipped) never deploys",
+        "the deploy job needs a status function (!cancelled()) in its if, or a push (bridge skipped) never deploys",
       );
     if (!terms.includes("needs.ci.result == 'success'"))
       problems.push(
