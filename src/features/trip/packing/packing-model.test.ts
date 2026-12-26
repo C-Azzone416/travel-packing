@@ -39,6 +39,12 @@ describe("quantity counting", () => {
     expect(quantityCount([])).toEqual({ packed: 0, total: 0 });
   });
 
+  it("counts the populated rows in a sparse list", () => {
+    const rows = new Array<TripItem>(2);
+    rows[1] = item("socks", 3, 2);
+    expect(quantityCount(rows)).toEqual({ packed: 2, total: 3 });
+  });
+
   it("the headline is the quantity over every cube, with what is left and the percent", () => {
     const all = trip([
       item("socks", 10, 4),
@@ -264,6 +270,7 @@ describe("weather suggestions", () => {
   };
 
   it("finds the stop a reason names, or none", () => {
+    expect(stopIndexFor("Rain likely in Lisbon, Oct 3–5", ["Lisbon", "Porto"])).toBe(0);
     expect(stopIndexFor("Rain likely in Porto, Oct 3–5", ["Lisbon", "Porto"])).toBe(1);
     expect(stopIndexFor("Mostly warm days", ["Lisbon", "Porto"])).toBeNull();
     expect(stopIndexFor("anything", [""])).toBeNull();

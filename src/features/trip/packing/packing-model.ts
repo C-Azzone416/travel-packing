@@ -45,10 +45,10 @@ export interface Count {
 export function quantityCount(items: readonly Pick<TripItem, "packed" | "qty">[]): Count {
   let packed = 0;
   let total = 0;
-  for (const item of items) {
+  items.forEach((item) => {
     packed += Math.min(Math.max(item.packed, 0), item.qty);
     total += item.qty;
-  }
+  });
   return { packed, total };
 }
 
