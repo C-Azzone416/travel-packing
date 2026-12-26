@@ -182,6 +182,7 @@ describe("per-trip commands", () => {
     const { source } = setup();
     expect((await source.listStaples()).length).toBe(source.staplesSnapshot().length);
     await source.addToiletryItem("san-diego", {
+      intentId: crypto.randomUUID(),
       name: "Razor",
       qty: 1,
       packLast: false,
@@ -446,6 +447,7 @@ describe("per-trip commands", () => {
     const { source } = setup();
     const staplesBefore = source.staplesSnapshot().length;
     const { trip } = await source.addToiletryItem("san-diego", {
+      intentId: crypto.randomUUID(),
       name: "Face wash",
       qty: 1,
       packLast: false,
@@ -455,6 +457,7 @@ describe("per-trip commands", () => {
     expect(added).toMatchObject({ groupId: "toiletry-bag", packed: 0, qty: 1 });
     expect(source.staplesSnapshot()).toHaveLength(staplesBefore);
     await source.addToiletryItem("san-diego", {
+      intentId: crypto.randomUUID(),
       name: "Razor",
       qty: 1,
       packLast: true,

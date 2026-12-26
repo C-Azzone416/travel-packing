@@ -451,6 +451,7 @@ describe("item and preference commands", () => {
 
     const added = changed(
       await addToiletryItemAction(trip.id, {
+        intentId: crypto.randomUUID(),
         name: "Face wash",
         qty: 1,
         packLast: false,
@@ -489,6 +490,7 @@ describe("item and preference commands", () => {
     ).toEqual({ ok: false, code: "INVALID_INPUT" });
     expect(
       await addToiletryItemAction(trip.id, {
+        intentId: crypto.randomUUID(),
         name: "x",
         qty: 1,
         packLast: false,
@@ -582,6 +584,7 @@ describe("owner gate", () => {
         "addToiletry",
         () =>
           addToiletryItemAction(trip.id, {
+            intentId: crypto.randomUUID(),
             name: "x",
             qty: 1,
             packLast: false,

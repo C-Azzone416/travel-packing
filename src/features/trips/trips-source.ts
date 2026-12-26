@@ -63,7 +63,8 @@ export interface TripChange {
   signals: Signals;
 }
 
-export type NewToiletryItem = Omit<ToiletryItemInput, "id">;
+/** `intentId` is chosen once per creation intent and kept through Retry, so a lost reply never adds it twice (#553). */
+export type NewToiletryItem = Omit<ToiletryItemInput, "id"> & { intentId: string };
 
 /** A custom item of any addable category (#147). */
 export interface NewCustomItem {
@@ -286,6 +287,9 @@ export function createMemoryTripsSource(
       (existing.cube ?? cubeForItem(existing)) === (staple.cube ?? cubeForItem(staple))
     );
   };
+  // Committed Bathroom-item intents (#553), like the server's receipts: intent id -> its trip and original request.
+  // One owner per source, so no account boundary. Never pruned: a removed trip is NOT_FOUND before any lookup.
+  const receipts = new Map<string, string>();
   // The names of the saved lists made from trips (#169); the in-memory source keeps no more of them than that.
   let madeLists: { id: string; name: string }[] = [];
 
@@ -317,10 +321,11 @@ export function createMemoryTripsSource(
   };
 
   // Run an item operation: it may also change the owner's staples ("remember for future trips").
-  const itemOp = async (
+  // Synchronous, so a caller can record what it did before another call can run (#553).
+  const itemOp = (
     tripId: string,
     run: (trip: LifecycleTrip, staples: Staple[]) => ItemOpResult<LifecycleTrip>,
-  ): Promise<TripChange> => {
+  ): TripChange => {
     const result = run(find(tripId), currentStaples);
     if (!result.ok) throw new TripsSourceError(result.reason);
     const changed = result.staples !== currentStaples;
@@ -438,8 +443,29 @@ export function createMemoryTripsSource(
       if (scope === "remember") assertRevision(itemId, expected!);
       return itemOp(id, (trip, owned) => removeTripItem(trip, owned, itemId, scope));
     },
-    addToiletryItem: (id, input) =>
-      itemOp(id, (trip, owned) => addToiletryItem(trip, owned, { ...input, id: newId() })),
+    addToiletryItem: async (id, { intentId, ...input }) => {
+      if (
+        typeof intentId !== "string" ||
+        !/^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(intentId)
+      )
+        throw new TripsSourceError("INVALID_INPUT");
+      const trip = find(id);
+      const request = JSON.stringify([
+        id,
+        input.name.trim(),
+        input.qty,
+        input.packLast,
+        input.scope,
+      ]);
+      const prior = receipts.get(intentId);
+      if (prior !== undefined && prior !== request) throw new TripsSourceError("STALE");
+      if (prior !== undefined) return { trip, signals: NO_SIGNALS, staples: copy(currentStaples) };
+      const change = itemOp(id, (current, owned) =>
+        addToiletryItem(current, owned, { ...input, id: newId() }),
+      );
+      receipts.set(intentId, request);
+      return change;
+    },
     moveItemToCube: (id, itemId, cube) =>
       direct(id, (trip) => {
         const moved = moveItemToCube(trip, itemId, cube);
