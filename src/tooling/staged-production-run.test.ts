@@ -1,17 +1,22 @@
 // The two things the workflow actually executes, run as processes: the CLI (scripts/staged-production.ts) and the deploy
 // step's shell script, with a fake Vercel. Nothing here reaches the network.
 import { spawnSync } from "node:child_process";
-import { chmodSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, onTestFinished } from "vitest";
 import { ciJob, stepScript } from "./workflow-check";
 
 const TOKEN = "tok_secret_value_123";
 const OLD = "dpl_OLDdeployment0";
 const SHA = "4544c8af40d7e7c0e0b5f39765c6f5e3aa4bc305";
 
-const scratch = () => mkdtempSync(join(tmpdir(), "staged-"));
+function scratch() {
+  const dir = mkdtempSync(join(tmpdir(), "staged-"));
+  onTestFinished(() => rmSync(dir, { recursive: true, force: true }));
+  return dir;
+}
+
 const read = (file: string) => {
   try {
     return readFileSync(file, "utf8");
@@ -22,9 +27,27 @@ const read = (file: string) => {
 
 function cli(mode: string, over: Record<string, string> = {}, status = 200) {
   const dir = scratch();
-  const fake = `globalThis.fetch = async (url) => new Response(JSON.stringify(String(url).includes("/v4/aliases/")
-    ? { alias: "packed-smart.vercel.app", deploymentId: "${OLD}" }
-    : { id: "${OLD}", readyState: "READY", target: "production", meta: { releaseSha: "${SHA}" } }), { status: ${status} });`;
+  // Only the child process uses this clock. Record completed poll delays so the test also
+  // catches a missing await, a shorter watch window or a read after the failed job.
+  const fake = `
+    import { appendFileSync } from "node:fs";
+    const trace = event => appendFileSync(process.env.TEST_TRACE, event + "\\n");
+    const schedule = globalThis.setTimeout;
+    globalThis.setTimeout = (callback, ms, ...args) => {
+      if (ms !== 5000) return schedule(callback, ms, ...args);
+      return schedule(() => {
+        trace("wait " + ms);
+        callback(...args);
+      }, 0);
+    };
+    globalThis.fetch = async (url) => {
+      const alias = String(url).includes("/v4/aliases/");
+      trace(alias ? "alias" : "deployment");
+      return new Response(JSON.stringify(alias
+        ? { alias: "packed-smart.vercel.app", deploymentId: "${OLD}" }
+        : { id: "${OLD}", readyState: "READY", target: "production", meta: { releaseSha: "${SHA}" } }),
+        { status: ${status} });
+    };`;
   const result = spawnSync(
     process.execPath,
     [
@@ -37,9 +60,11 @@ function cli(mode: string, over: Record<string, string> = {}, status = 200) {
     ],
     {
       encoding: "utf8",
+      timeout: 15_000,
       env: {
         PATH: process.env.PATH,
         NODE_ENV: "test",
+        TEST_TRACE: join(dir, "trace"),
         PRODUCTION_ALIAS: "packed-smart.vercel.app",
         VERCEL_ORG_ID: "team_AbC123",
         VERCEL_TOKEN: TOKEN,
@@ -52,6 +77,7 @@ function cli(mode: string, over: Record<string, string> = {}, status = 200) {
   return {
     status: result.status,
     all: `${result.stdout}${result.stderr}`,
+    trace: read(join(dir, "trace")),
     output: read(join(dir, "output")),
     summary: read(join(dir, "summary")),
   };
@@ -61,6 +87,7 @@ describe("scripts/staged-production.ts", () => {
   it("record writes the step outputs", () => {
     const result = cli("record");
     expect(result.status).toBe(0);
+    expect(result.trace).toBe("alias\ndeployment\n");
     expect(result.output).toBe(`id=${OLD}\nsha=${SHA}\n`);
     expect(result.all).not.toContain(TOKEN);
   });
@@ -68,6 +95,7 @@ describe("scripts/staged-production.ts", () => {
   it("record that cannot read exits 1 with no outputs", () => {
     const result = cli("record", {}, 500);
     expect(result.status).toBe(1);
+    expect(result.trace).toBe("alias\n");
     expect(result.output).toBe("");
     expect(result.summary).toContain("Staged release: FAILED");
     expect(result.all).not.toContain(TOKEN);
@@ -76,10 +104,11 @@ describe("scripts/staged-production.ts", () => {
   it("verify after a failed deploy exits 1 without a ready report", () => {
     const result = cli("verify", { LIVE_BEFORE_ID: OLD, JOB_STATUS: "failure" });
     expect(result.status).toBe(1);
+    expect(result.trace).toBe("alias\n" + "wait 5000\nalias\n".repeat(11));
     expect(result.summary).toContain(`still serves ${OLD}`);
     expect(result.summary).toContain("Do not promote.");
     expect(result.summary).not.toContain("READY FOR REVIEW");
-  }, 120_000);
+  });
 });
 
 const script = stepScript(
