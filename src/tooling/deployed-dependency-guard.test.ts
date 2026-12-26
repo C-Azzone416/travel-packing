@@ -119,6 +119,29 @@ describe("deployed dependency guard", () => {
     expect(scan(f.root, f.output)).toMatchObject({ problems: [], maps: 1, traces: 1 });
   });
 
+  it("requires a trace even when all mapped source files are present", () => {
+    const f = fixture();
+    rmSync(join(f.root, ".next/app.js.nft.json"));
+    expect(problems(f)).toEqual(["no dependency traces"]);
+  });
+
+  it("reports malformed metadata and the resulting lack of a valid function map", () => {
+    const f = fixture();
+    f.write(f.config, "{");
+    expect(problems(f)).toEqual(
+      expect.arrayContaining(["unreadable or malformed JSON", "no valid function configurations"]),
+    );
+  });
+
+  it("checks the destination even when its source has an ordinary filename", () => {
+    const f = fixture();
+    f.write(f.config, {
+      ...f.functionConfig,
+      filePathMap: { "node_modules/tar/index.js": ".next/app.js" },
+    });
+    expect(problems(f)).toEqual(["forbidden package path"]);
+  });
+
   it("requires a prerender fallback to exist inside the output", () => {
     const f = fixture();
     f.write(`${f.output}/home.prerender-config.json`, {
