@@ -292,14 +292,27 @@ describe("Morning of", () => {
   });
 });
 
-describe("remembering a laundry or per-night Staple", () => {
-  it("stores the per-unit amount, not the halved or per-night trip total", () => {
-    const trip = makeTrip(LAUNDRY);
-    const edit = { name: "Tops", qty: 3, timing: "main" as const, scope: "remember" as const };
-    const result = editItem(trip, STAPLES, "tops", edit);
-    expect(result.ok && result.staples.find((s) => s.id === "tops")?.qty).toBe(1);
-    const lens = editItem(trip, STAPLES, "lens", { ...edit, name: "Lens" });
-    expect(lens.ok && lens.staples.find((s) => s.id === "lens")?.qty).toBe(1);
+describe("remembering a Staple quantity", () => {
+  // Over eight days, a trip total of 24 gives 3 per day, distinct from the stored 2.
+  it.each([
+    ["per day", true, 2],
+    ["per night", false, 2],
+    ["per night", true, 2],
+    ["smart", false, 2],
+    ["per day", false, 3],
+    ["per trip", true, 24],
+  ] as const)("remembers %s with laundryHalves=%s", (cadence, laundryHalves, expected) => {
+    const staple: Staple = { ...STAPLES[0], cadence, laundryHalves, qty: 2 };
+    const trip = makeTrip(LAUNDRY, [staple]);
+    const result = editItem(trip, [staple], staple.id, {
+      name: staple.name,
+      qty: 24,
+      timing: "main",
+      scope: "remember",
+    });
+    expect(result.ok).toBe(true);
+    expect(qty(result.trip, staple.id)).toBe(24);
+    expect(result.staples).toEqual([{ ...staple, qty: expected }]);
   });
 
   it("previews nothing for a laundry-halved Staple, and the per-day amount otherwise", () => {
