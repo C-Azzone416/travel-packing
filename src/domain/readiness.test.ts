@@ -96,6 +96,16 @@ describe("allPacked", () => {
 });
 
 describe("packedTotals", () => {
+  it("uses the present rows for totals and bag completion when a slot is empty", () => {
+    const items = new Array<PackableItem>(3);
+    items[0] = shirt(2);
+    items[2] = brush(1);
+    const t = trip(items);
+    expect(packedTotals(t)).toEqual({ packed: 3, total: 4 });
+    expect(toiletryContentsComplete(t)).toBe(true);
+    expect(toiletryContentsComplete(trip(new Array<PackableItem>(1)))).toBe(false);
+  });
+
   it.each([
     ["no toiletries", trip([shirt(2), socks(5)]), { packed: 4, total: 5 }],
     ["toiletries, bag outside: no bag unit", trip([shirt(3), brush(1)]), { packed: 4, total: 4 }],
@@ -204,6 +214,13 @@ describe("packed changes", () => {
 
   it("revokes Ready on a partial decrement", () => {
     expect(ok(decrementPacked(packedPlain({ ready: true }), "socks")).trip.ready).toBe(false);
+  });
+
+  it("keeps Ready when correcting an overfilled item to its full quantity", () => {
+    const result = ok(setPacked(trip([shirt(5)], { ready: true }), "shirt", 3));
+    expect(packedOf(result.trip, "shirt")).toBe(3);
+    expect(result.trip.ready).toBe(true);
+    expect(result.signals.reviewPrompt).toBe(false);
   });
 
   it("never sets Ready when the last item is completed, but signals a review prompt", () => {

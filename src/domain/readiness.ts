@@ -50,12 +50,8 @@ export function normalizeQty(qty: number): number {
 }
 
 export function allPacked(trip: ReadinessTrip): boolean {
-  return (
-    trip.items.length > 0 &&
-    trip.items.every(
-      (item) => item.packed >= item.qty && (trip.toiletryBagPacked || !isToiletryItem(item)),
-    )
-  );
+  const itemsPacked = trip.items.length > 0 && trip.items.every((item) => item.packed >= item.qty);
+  return itemsPacked && (!trip.items.some(isToiletryItem) || trip.toiletryBagPacked);
 }
 
 /**
@@ -65,13 +61,14 @@ export function allPacked(trip: ReadinessTrip): boolean {
  * bag (trip cards say "Bag next"), and must not add the bag unit back.
  */
 export function packedTotals(trip: ReadinessTrip): { packed: number; total: number } {
-  let packed = 0;
-  let total = 0;
-  for (const item of trip.items) {
-    packed += Math.min(item.packed, item.qty);
-    total += item.qty;
-  }
-  return { packed, total };
+  return trip.items.reduce(
+    (sum, item) => {
+      sum.packed += Math.min(item.packed, item.qty);
+      sum.total += item.qty;
+      return sum;
+    },
+    { packed: 0, total: 0 },
+  );
 }
 
 /** Restore invariants: the bag cannot stay placed without complete contents; Ready needs allPacked. */
