@@ -1,6 +1,6 @@
 import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { dirname, join, relative } from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
 import { scan } from "./deployed-dependency-guard";
 
@@ -142,13 +142,19 @@ describe("deployed dependency guard", () => {
     expect(problems(f)).toEqual(["forbidden package path"]);
   });
 
+  const missingReference = "missing, escaping, or invalid reference";
   it("requires a prerender fallback to exist inside the output", () => {
     const f = fixture();
-    f.write(`${f.output}/home.prerender-config.json`, {
-      type: "Prerender",
-      fallback: { type: "FileFsRef", fsPath: "static/home.html" },
-    });
-    expect(problems(f)).toEqual(["missing, escaping, or invalid reference"]);
+    function setFallback(fsPath: string) {
+      f.write(`${f.output}/home.prerender-config.json`, {
+        type: "Prerender",
+        fallback: { type: "FileFsRef", fsPath },
+      });
+    }
+    setFallback("../../.next/app.js"); // Present in the workspace, outside the output.
+    expect(problems(f)).toEqual([missingReference]);
+    setFallback("static/home.html");
+    expect(problems(f)).toEqual([missingReference]);
     f.write(`${f.output}/static/home.html`, "<main>Sample</main>");
     expect(problems(f)).toEqual([]);
   });
@@ -173,7 +179,6 @@ describe("deployed dependency guard", () => {
     expect(problems(f)).toEqual(["forbidden package metadata"]);
   });
 
-  const missingReference = "missing, escaping, or invalid reference";
   const invalid: [string, (f: Fixture) => void, string][] = [
     [
       "missing output config",
@@ -209,9 +214,22 @@ describe("deployed dependency guard", () => {
       "unsupported function configuration",
     ],
     [
-      "escaping map",
-      (f) => f.write(f.config, { ...f.functionConfig, filePathMap: { x: "../outside" } }),
+      "map source in another workspace",
+      (f) => {
+        const sibling = fixture();
+        const source = relative(f.root, join(sibling.root, ".next/app.js"));
+        f.write(f.config, { ...f.functionConfig, filePathMap: { ...f.map, x: source } });
+      },
       missingReference,
+    ],
+    [
+      "map destination outside the function",
+      (f) =>
+        f.write(f.config, {
+          ...f.functionConfig,
+          filePathMap: { ...f.map, "../app.js": ".next/app.js" },
+        }),
+      "invalid function mapping",
     ],
     [
       "absolute map source",
