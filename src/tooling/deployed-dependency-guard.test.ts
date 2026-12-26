@@ -33,7 +33,9 @@ function fixture() {
   write(".next/dep.js", "module.exports = 2");
   return { root, output, config, map, functionConfig, trace, write };
 }
-function problems(f: ReturnType<typeof fixture>) {
+type Fixture = ReturnType<typeof fixture>;
+
+function problems(f: Fixture) {
   return scan(f.root, f.output).problems;
 }
 
@@ -84,9 +86,13 @@ describe("deployed dependency guard", () => {
       expect(problems(f)).toContain("forbidden package path");
     });
   }
-  it("rejects a known implementation in a neutral file", () => {
+  it.each([
+    "TAR_ENTRY_INVALID checksum failure path is required",
+    "async function hydrateFilesMap(files,filesMap,repoRootPath,fileFsRefsCache,prebuilt) { validatePrebuiltFilePath(fsPath,rootPath,options); }",
+    'import "tar/entry";',
+  ])("rejects a forbidden reference or implementation in a neutral file (%#)", (text) => {
     const f = fixture();
-    f.write(".next/dep.js", "TAR_ENTRY_INVALID checksum failure path is required");
+    f.write(".next/dep.js", text);
     expect(problems(f)).toContain("forbidden module reference or known implementation");
   });
   it("does not reject incidental package names", () => {
@@ -94,52 +100,124 @@ describe("deployed dependency guard", () => {
     f.write(".next/dep.js", "a tar and vercel are mentioned");
     expect(problems(f)).toEqual([]);
   });
+  it.each(["missing", ".."])("rejects output directory %s before scanning any files", (output) => {
+    const f = fixture();
+    expect(scan(f.root, output)).toEqual({
+      problems: ["invalid workspace or output directory"],
+      files: 0,
+      maps: 0,
+      traces: 0,
+    });
+  });
+
+  it("counts a shared trace once, even when the map references it directly", () => {
+    const f = fixture();
+    f.write(f.config, {
+      ...f.functionConfig,
+      filePathMap: { ...f.map, "app.js.nft.json": ".next/app.js.nft.json" },
+    });
+    expect(scan(f.root, f.output)).toMatchObject({ problems: [], maps: 1, traces: 1 });
+  });
+
+  it("requires a prerender fallback to exist inside the output", () => {
+    const f = fixture();
+    f.write(`${f.output}/home.prerender-config.json`, {
+      type: "Prerender",
+      fallback: { type: "FileFsRef", fsPath: "static/home.html" },
+    });
+    expect(problems(f)).toEqual(["missing, escaping, or invalid reference"]);
+    f.write(`${f.output}/static/home.html`, "<main>Sample</main>");
+    expect(problems(f)).toEqual([]);
+  });
+
   it.each([
+    {},
+    { type: "Prerender", fallback: "home.html" },
+    { type: "Prerender", fallback: { type: "Other", fsPath: "home.html" } },
+    { type: "Prerender", fallback: { type: "FileFsRef", fsPath: 1 } },
+    { type: "Prerender", fallback: { type: "FileFsRef", fsPath: "" } },
+  ])("rejects an unsupported prerender config %j", (config) => {
+    const f = fixture();
+    f.write(`${f.output}/home.prerender-config.json`, config);
+    expect(problems(f)).toEqual(["unsupported prerender configuration"]);
+  });
+
+  it("checks the package name even when the file path is neutral", () => {
+    const f = fixture();
+    f.write(`${f.output}/assets/package.json`, { name: "sample" });
+    expect(problems(f)).toEqual([]);
+    f.write(`${f.output}/assets/package.json`, { name: "tar" });
+    expect(problems(f)).toEqual(["forbidden package metadata"]);
+  });
+
+  const missingReference = "missing, escaping, or invalid reference";
+  const invalid: [string, (f: Fixture) => void, string][] = [
     [
       "missing output config",
-      (f: ReturnType<typeof fixture>) => rmSync(join(f.root, f.output, "config.json")),
-    ],
-    ["missing function config", (f: ReturnType<typeof fixture>) => rmSync(join(f.root, f.config))],
-    [
-      "missing mapped source",
-      (f: ReturnType<typeof fixture>) => rmSync(join(f.root, ".next/app.js")),
+      (f) => rmSync(join(f.root, f.output, "config.json")),
+      "unsupported output configuration",
     ],
     [
-      "missing trace reference",
-      (f: ReturnType<typeof fixture>) => rmSync(join(f.root, ".next/dep.js")),
+      "missing function config",
+      (f) => rmSync(join(f.root, f.config)),
+      "missing function configuration",
     ],
+    ["missing mapped source", (f) => rmSync(join(f.root, ".next/app.js")), missingReference],
+    ["missing trace reference", (f) => rmSync(join(f.root, ".next/dep.js")), missingReference],
     [
       "unsupported trace",
-      (f: ReturnType<typeof fixture>) =>
-        f.write(".next/app.js.nft.json", { ...f.trace, version: 2 }),
+      (f) => f.write(".next/app.js.nft.json", { ...f.trace, version: 2 }),
+      "unsupported dependency trace",
+    ],
+    [
+      "cyclic trace",
+      (f) => f.write(".next/app.js.nft.json", { ...f.trace, files: ["app.js.nft.json"] }),
+      "cyclic dependency trace",
+    ],
+    [
+      "absolute trace entry",
+      (f) =>
+        f.write(".next/app.js.nft.json", { ...f.trace, files: [join(f.root, ".next/dep.js")] }),
+      "invalid dependency reference",
     ],
     [
       "unsupported map",
-      (f: ReturnType<typeof fixture>) =>
-        f.write(f.config, { ...f.functionConfig, filePathMap: [] }),
+      (f) => f.write(f.config, { ...f.functionConfig, filePathMap: [] }),
+      "unsupported function configuration",
     ],
     [
       "escaping map",
-      (f: ReturnType<typeof fixture>) =>
-        f.write(f.config, { ...f.functionConfig, filePathMap: { x: "../outside" } }),
+      (f) => f.write(f.config, { ...f.functionConfig, filePathMap: { x: "../outside" } }),
+      missingReference,
+    ],
+    [
+      "absolute map source",
+      (f) =>
+        f.write(f.config, {
+          ...f.functionConfig,
+          filePathMap: { x: join(f.root, ".next/app.js") },
+        }),
+      "invalid function mapping",
     ],
     [
       "directory cycle",
-      (f: ReturnType<typeof fixture>) => symlinkSync(".", join(f.root, f.output, "functions/loop")),
+      (f) => symlinkSync(".", join(f.root, f.output, "functions/loop")),
+      "cyclic directory reference",
     ],
     [
       "dangling link",
-      (f: ReturnType<typeof fixture>) =>
-        symlinkSync("missing", join(f.root, f.output, "functions/link")),
+      (f) => symlinkSync("missing", join(f.root, f.output, "functions/link")),
+      missingReference,
     ],
     [
       "escaping link",
-      (f: ReturnType<typeof fixture>) =>
-        symlinkSync(temp, join(f.root, f.output, "functions/link")),
+      (f) => symlinkSync(temp, join(f.root, f.output, "functions/link")),
+      missingReference,
     ],
-  ])("rejects %s", (_name, mutate) => {
+  ];
+  it.each(invalid)("rejects %s", (_name, mutate, reason) => {
     const f = fixture();
     mutate(f);
-    expect(problems(f).length).toBeGreaterThan(0);
+    expect(problems(f)).toContain(reason);
   });
 });
