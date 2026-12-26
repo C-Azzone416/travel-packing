@@ -50,13 +50,17 @@ describe("groupDuplicates", () => {
   it("returns nothing when no row repeats, and orders groups by their first member", () => {
     expect(groupDuplicates([row("a", "A", 1), row("b", "B", 1)])).toEqual([]);
     expect(groupDuplicates([])).toEqual([]);
-    const groups = groupDuplicates([
+    const rows = [
       row("1", "B", 1),
       row("2", "A", 1),
       row("3", "A", 2),
       row("4", "B", 2),
+      row("5", "b", 3, { source: "from Beach week" }),
+    ];
+    expect(groupDuplicates(rows)).toEqual([
+      { key: "b\u0000Bathroom", rows: [rows[0], rows[3], rows[4]] },
+      { key: "a\u0000Bathroom", rows: [rows[1], rows[2]] },
     ]);
-    expect(groups.map((group) => group.rows[0].name)).toEqual(["B", "A"]);
   });
 });
 
