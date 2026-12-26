@@ -119,8 +119,8 @@ describe("the cubes to draw", () => {
   it("keeps interleaved rows in list order and alerts on one unfinished weather item", () => {
     const umbrella = item("weather-umbrella", 1, 1);
     const moved = item("coat", 3, 1, { cube: "weather" });
-    const day = trip([umbrella, item("tops", 2, 1), moved]);
-    const weather = buildCubeViews(day).find((view) => view.cube === "weather");
+    const sample = trip([umbrella, item("tops", 2, 1), moved]);
+    const weather = buildCubeViews(sample).find((view) => view.cube === "weather");
     expect(weather).toMatchObject({
       items: [umbrella, moved],
       label: "Rain gear",

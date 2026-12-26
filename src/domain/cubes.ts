@@ -110,6 +110,24 @@ export function itemCube(item: CubeSource & { cube?: Cube }): Cube {
   return item.cube ?? cubeForItem(item);
 }
 
+/** Group in list order. Each screen chooses its own display order and empty cubes. */
+export function itemsByCube<T extends CubeSource & { cube?: Cube }>(
+  items: readonly T[],
+): Map<Cube, T[]> {
+  const groups = new Map<Cube, T[]>();
+  for (const item of items) {
+    const cube = itemCube(item);
+    const group = groups.get(cube);
+    if (group) group.push(item);
+    else groups.set(cube, [item]);
+  }
+  return groups;
+}
+
+export function cubeLabel(cube: Cube, items: readonly Pick<CubeSource, "id">[]): string {
+  return cube === "weather" ? weatherCubeLabel(items.map((item) => item.id)) : CUBE_LABELS[cube];
+}
+
 /** The label for the weather cube, named for the condition that put things in it ("Rain gear"). */
 export function weatherCubeLabel(ids: readonly string[]): string {
   const have = new Set(ids.map(canonicalItemId));

@@ -6,8 +6,9 @@
 
 import {
   CUBE_LABELS,
+  cubeLabel,
   isCube,
-  itemCube,
+  itemsByCube,
   morningOfCubesFor,
   weatherCubeLabel,
   type Cube,
@@ -42,13 +43,13 @@ export interface Count {
 
 /** Quantity packed and quantity wanted over some items. Over-packed rows (packed > qty) count as full. */
 export function quantityCount(items: readonly Pick<TripItem, "packed" | "qty">[]): Count {
-  return items.reduce<Count>(
-    (sum, item) => ({
-      packed: sum.packed + Math.min(Math.max(item.packed, 0), item.qty),
-      total: sum.total + item.qty,
-    }),
-    { packed: 0, total: 0 },
-  );
+  let packed = 0;
+  let total = 0;
+  for (const item of items) {
+    packed += Math.min(Math.max(item.packed, 0), item.qty);
+    total += item.qty;
+  }
+  return { packed, total };
 }
 
 export interface CubeView {
@@ -79,19 +80,14 @@ export function cubeNote(cube: Cube, items: readonly TripItem[]): string | null 
 export function buildCubeViews(trip: LifecycleTrip): CubeView[] {
   const dayTrip = isDayTrip(trip);
   const flagged = new Set(dayTrip ? [] : morningOfCubesFor(trip.items, trip.morningOfCubes));
-  const byCube = new Map<Cube, TripItem[]>();
-  for (const item of trip.items) {
-    const cube = itemCube(item);
-    byCube.set(cube, [...(byCube.get(cube) ?? []), item]);
-  }
+  const byCube = itemsByCube(trip.items);
   return PACKING_CUBE_ORDER.filter((cube) => byCube.has(cube) || ALWAYS_DRAWN.includes(cube)).map(
     (cube) => {
       const items = byCube.get(cube) ?? [];
       const { packed, total } = quantityCount(items);
       return {
         cube,
-        label:
-          cube === "weather" ? weatherCubeLabel(items.map((item) => item.id)) : CUBE_LABELS[cube],
+        label: cubeLabel(cube, items),
         items,
         packed,
         total,
@@ -128,7 +124,7 @@ export interface FilterCounts {
 
 /** The pill counts for one cube: how many rows each filter lists. */
 export function filterCounts(items: readonly TripItem[]): FilterCounts {
-  const packed = items.filter(isPacked).length;
+  const packed = items.reduce((count, item) => (isPacked(item) ? count + 1 : count), 0);
   return { all: items.length, toPack: items.length - packed, packed };
 }
 
