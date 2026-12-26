@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import type { LifecycleTrip } from "@/domain/trip-lifecycle";
 import type { SampleLocation, TripStop } from "@/domain/trip-stops";
 import { sampleLifecycleState } from "./fixtures";
@@ -59,9 +59,51 @@ describe("welcomeHomeCandidate", () => {
     const archived = { ...newer, archived: true };
     expect(welcomeHomeCandidate([LISBON_TRIP, archived], "2026-09-13")?.id).toBe("a");
   });
+
+  it("breaks equal ends by later start, then keeps the first trip on an exact tie", () => {
+    const shorter = { ...LISBON_TRIP, id: "short", start: "2026-09-06" };
+    const tied = { ...shorter, id: "tied" };
+    const trips = Object.freeze([LISBON_TRIP, shorter, tied]);
+    expect(welcomeHomeCandidate(trips, "2026-09-08")).toBe(shorter);
+    expect(welcomeHomeCandidate([tied, shorter, LISBON_TRIP], "2026-09-08")).toBe(tied);
+  });
 });
 
 describe("welcomeHomeModel", () => {
+  it("keeps the route's first sticker, counts earlier visits and skips repeated stops", () => {
+    const old = done("old", "2026-08-01", "2026-08-02", [
+      stay("Porto", "2026-08-01", "2026-08-02"),
+    ]);
+    const route = done("route", "2026-09-03", "2026-09-07", [
+      stay("Lisbon", "2026-09-03", "2026-09-04"),
+      stay("Porto", "2026-09-04", "2026-09-05"),
+      stay("LISBON", "2026-09-05", "2026-09-06"),
+      stay("Faro", "2026-09-06", "2026-09-07"),
+    ]);
+    const card = welcomeHomeModel([old, route], "2026-09-08");
+    expect(card?.sticker).toMatchObject({ place: "Lisbon", completedCount: 1, tripId: "route" });
+    expect(card?.announcement).toBe("Lisbon and Faro stickers added to Stamps.");
+    expect(card?.line).toMatch(
+      /^[A-Z]{3} and [A-Z]{3} are in your Stamps\. Your second Porto: [A-Z]{3} now has ×2\. 4 nights/,
+    );
+  });
+
+  it.each(["11th", "12th", "13th", "21st", "22nd", "23rd"])(
+    "formats a %s visit and a single night",
+    (visit) => {
+      const count = Number.parseInt(visit, 10);
+      const trips = Array.from({ length: count }, (_, i) =>
+        done(String(i), "2026-09-06", "2026-09-07", [stay("Lisbon", "2026-09-06", "2026-09-07")], {
+          items: [],
+        }),
+      );
+      const card = welcomeHomeModel(trips, "2026-09-08");
+      expect(card?.line).toBe(
+        `Your ${visit} Lisbon: ${card?.sticker.code} now has ×${count}. 1 night.`,
+      );
+    },
+  );
+
   it("names the trip, the new sticker, the nights and the packed count", () => {
     const model = welcomeHomeModel([LISBON_TRIP], "2026-09-08");
     expect(model?.tripId).toBe("a");
@@ -150,6 +192,20 @@ describe("welcomeHomeModel", () => {
 });
 
 describe("seen on this device", () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it("tolerates a browser that denies access to localStorage itself", () => {
+    vi.stubGlobal("window", {
+      get localStorage() {
+        throw new Error("blocked");
+      },
+    });
+    expect(readWelcomeSeen()).toEqual([]);
+    expect(() => markWelcomeSeen("a")).not.toThrow();
+  });
+
   const memory = (initial?: string) => {
     const data = new Map<string, string>(initial ? [[WELCOME_SEEN_KEY, initial]] : []);
     return {
@@ -157,6 +213,14 @@ describe("seen on this device", () => {
       setItem: (key: string, value: string) => void data.set(key, value),
     };
   };
+
+  it("uses the browser's local storage when no adapter is supplied", () => {
+    const localStorage = memory('["earlier"]');
+    vi.stubGlobal("window", { localStorage });
+    markWelcomeSeen("new");
+    expect(localStorage.getItem(WELCOME_SEEN_KEY)).toBe('["earlier","new"]');
+    expect(readWelcomeSeen()).toEqual(["earlier", "new"]);
+  });
 
   it("remembers a dismissed trip once, and keeps the earlier ones", () => {
     const storage = memory();

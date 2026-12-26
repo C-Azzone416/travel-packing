@@ -75,8 +75,10 @@ export function placeHash(key: string): number {
   return hash;
 }
 
+const stickerKey = (countryCode: string, city: string) => `${countryCode}|${city}`.toLowerCase();
+
 export function stickerLook(countryCode: string, city: string) {
-  const key = `${countryCode}|${city}`.toLowerCase();
+  const key = stickerKey(countryCode, city);
   const hash = placeHash(key);
   return {
     key,
@@ -157,7 +159,7 @@ function stickerCode(trip: LifecycleTrip, stop: TripStop, index: number): string
 }
 
 function placeKey(stop: TripStop): string {
-  return `${stop.location.countryCode}|${stop.location.city}`.toLowerCase();
+  return stickerKey(stop.location.countryCode, stop.location.city);
 }
 
 function regionLabel(stop: TripStop): string {
@@ -214,24 +216,19 @@ interface PlaceGroup {
   unknown: Array<{ trip: LifecycleTrip; stopIndex: number }>;
 }
 
-/** One sticker per distinct place, plus xN for completed repeat visits. */
-export function stampsView(
-  trips: readonly LifecycleTrip[],
+function groupVisits(
+  matching: readonly LifecycleTrip[],
   today: string,
-  filter: StampFilter,
-): StampsView {
-  const matching = trips.filter((trip) => tripMatchesFilter(trip, filter, today));
-  const past = matching
-    .filter((trip) => stampStatus(trip, today) === "earned")
-    .sort((a, b) => b.end.localeCompare(a.end));
+  wanted?: ReadonlySet<string>,
+): Map<string, PlaceGroup> {
   const groups = new Map<string, PlaceGroup>();
 
-  for (const trip of matching) {
+  matching.forEach((trip) => {
     const status = stampStatus(trip, today);
     const seen = new Set<string>();
     trip.stops.forEach((stop, stopIndex) => {
       const key = placeKey(stop);
-      if (seen.has(key)) return;
+      if ((wanted && !wanted.has(key)) || seen.has(key)) return;
       seen.add(key);
       const group = groups.get(key) ?? { key, stop, completed: [], upcoming: [], unknown: [] };
       (status === "earned"
@@ -242,45 +239,77 @@ export function stampsView(
       ).push({ trip, stopIndex });
       groups.set(key, group);
     });
-  }
+  });
 
-  const stickers = [...groups.values()]
-    .map((group): { sticker: StickerView; order: string } => {
-      const complete = [...group.completed].sort((a, b) => b.trip.end.localeCompare(a.trip.end));
-      const upcoming = [...group.upcoming].sort((a, b) => a.trip.start.localeCompare(b.trip.start));
-      const chosen = complete[0] ?? upcoming[0] ?? group.unknown[0];
-      const chosenStop = chosen.trip.stops[chosen.stopIndex] ?? group.stop;
-      const status = stampStatus(chosen.trip, today);
-      const date = status === "unknown" ? "" : chosen.trip.start;
-      const look = stickerLook(chosenStop.location.countryCode, chosenStop.location.city);
-      const count = complete.length;
-      const isUpcoming = status === "upcoming";
-      return {
-        order: date,
-        sticker: {
-          key: group.key,
-          code: stickerCode(chosen.trip, chosenStop, chosen.stopIndex),
-          place: chosenStop.location.city,
-          region: regionLabel(chosenStop),
-          month: month(date),
-          monthYear: monthYear(date),
-          completedCount: count,
-          upcoming: isUpcoming,
-          status,
-          shape: look.shape,
-          colour: look.colour,
-          tilt: look.tilt,
-          tripId: chosen.trip.id,
-          codeFromRoute: stampSlotForStop(chosen.trip.stops, chosen.stopIndex) === null,
-          accessibleName:
-            status === "unknown"
-              ? `${chosenStop.location.city}, Date not set`
-              : isUpcoming
-                ? `${chosenStop.location.city}, ${monthYear(date)}, upcoming, not inked yet`
-                : `${chosenStop.location.city}, ${monthYear(date)}, inked, ${count} ${count === 1 ? "trip" : "trips"}`,
-        },
-      };
-    })
+  return groups;
+}
+
+function stickerRow(group: PlaceGroup, today: string): { sticker: StickerView; order: string } {
+  const complete = [...group.completed].sort((a, b) => b.trip.end.localeCompare(a.trip.end));
+  const upcoming = [...group.upcoming].sort((a, b) => a.trip.start.localeCompare(b.trip.start));
+  const chosen = complete[0] ?? upcoming[0] ?? group.unknown[0];
+  const chosenStop = chosen.trip.stops[chosen.stopIndex] ?? group.stop;
+  const status = stampStatus(chosen.trip, today);
+  const date = status === "unknown" ? "" : chosen.trip.start;
+  const look = stickerLook(chosenStop.location.countryCode, chosenStop.location.city);
+  const count = complete.length;
+  const isUpcoming = status === "upcoming";
+  return {
+    order: date,
+    sticker: {
+      key: group.key,
+      code: stickerCode(chosen.trip, chosenStop, chosen.stopIndex),
+      place: chosenStop.location.city,
+      region: regionLabel(chosenStop),
+      month: month(date),
+      monthYear: monthYear(date),
+      completedCount: count,
+      upcoming: isUpcoming,
+      status,
+      shape: look.shape,
+      colour: look.colour,
+      tilt: look.tilt,
+      tripId: chosen.trip.id,
+      codeFromRoute: stampSlotForStop(chosen.trip.stops, chosen.stopIndex) === null,
+      accessibleName:
+        status === "unknown"
+          ? `${chosenStop.location.city}, Date not set`
+          : isUpcoming
+            ? `${chosenStop.location.city}, ${monthYear(date)}, upcoming, not inked yet`
+            : `${chosenStop.location.city}, ${monthYear(date)}, inked, ${count} ${count === 1 ? "trip" : "trips"}`,
+    },
+  };
+}
+
+/** Use the same visit history as Stamps, but only render the route's distinct places, in route order. */
+export function routeStickers(
+  trips: readonly LifecycleTrip[],
+  today: string,
+  stops: readonly TripStop[],
+): StickerView[] {
+  const keys = new Set<string>();
+  for (const stop of stops) keys.add(placeKey(stop));
+  const groups = groupVisits(trips, today, keys);
+  const stickers: StickerView[] = [];
+  for (const key of keys) {
+    const group = groups.get(key);
+    if (group) stickers.push(stickerRow(group, today).sticker);
+  }
+  return stickers;
+}
+
+/** One sticker per distinct place, plus xN for completed repeat visits. */
+export function stampsView(
+  trips: readonly LifecycleTrip[],
+  today: string,
+  filter: StampFilter,
+): StampsView {
+  const matching = trips.filter((trip) => tripMatchesFilter(trip, filter, today));
+  const past = matching
+    .filter((trip) => stampStatus(trip, today) === "earned")
+    .sort((a, b) => b.end.localeCompare(a.end));
+  const stickers = [...groupVisits(matching, today).values()]
+    .map((group) => stickerRow(group, today))
     .sort((a, b) => {
       const rank = { earned: 0, upcoming: 1, unknown: 2 };
       if (a.sticker.status !== b.sticker.status)
