@@ -298,6 +298,13 @@ describe("fallback with no usable weather", () => {
     expect(hasUsableWeather([day("2026-10-03")], base)).toBe(true);
     expect(hasUsableWeather([day("2026-10-03")], { ...base, end: "bad" })).toBe(false);
   });
+  it.each([
+    ["2026-09-31", "2026-10-01", "2026-10-01"],
+    ["1969-12-28", "1969-12-32", "1969-12-28"],
+    ["2026-10-02", "2026-10-01", "2026-10-01"],
+  ])("rejects weather for an invalid trip range %s to %s", (start, end, report) => {
+    expect(hasUsableWeather([day(report)], { ...base, start, end })).toBe(false);
+  });
   it("accepts both endpoints but rejects impossible dates inside the range", () => {
     const config = { start: "2028-02-29", end: "2028-03-01" };
     expect(hasUsableWeather([day(config.start)], config)).toBe(true);
