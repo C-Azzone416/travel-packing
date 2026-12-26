@@ -5,7 +5,7 @@ import { packedTotals } from "@/domain/readiness";
 import { type LifecycleTrip } from "@/domain/trip-lifecycle";
 import { tripDisplayName } from "@/domain/trip-route";
 import { daysBetween } from "@/domain/trip-stops";
-import { stampStatus, stampsView, type StickerView } from "@/features/stamps/stamps-view";
+import { routeStickers, stampStatus, type StickerView } from "@/features/stamps/stamps-view";
 
 /** The card shows for this many days after the trip's end date, or until it is dismissed. */
 export const WELCOME_HOME_DAYS = 14;
@@ -38,8 +38,6 @@ function joinList(values: readonly string[]): string {
     : `${values.slice(0, -1).join(", ")} and ${values[values.length - 1]}`;
 }
 
-const placeKey = (countryCode: string, city: string) => `${countryCode}|${city}`.toLowerCase();
-
 /**
  * The card for the most recent trip that ended within the last 14 days (the day after its end date is the first day), or
  * null. Archived trips are left out. Several trips completing at once show only the most recent one.
@@ -48,11 +46,13 @@ export function welcomeHomeCandidate(
   trips: readonly LifecycleTrip[],
   today: string,
 ): LifecycleTrip | null {
-  const recent = trips
-    .filter((trip) => !trip.archived && stampStatus(trip, today) === "earned")
-    .filter((trip) => daysBetween(trip.end, today) <= WELCOME_HOME_DAYS)
-    .sort((a, b) => b.end.localeCompare(a.end) || b.start.localeCompare(a.start));
-  return recent[0] ?? null;
+  return trips.reduce<LifecycleTrip | null>((recent, trip) => {
+    if (trip.archived || stampStatus(trip, today) !== "earned") return recent;
+    if (daysBetween(trip.end, today) > WELCOME_HOME_DAYS) return recent;
+    if (!recent) return trip;
+    const order = trip.end.localeCompare(recent.end) || trip.start.localeCompare(recent.start);
+    return order > 0 ? trip : recent;
+  }, null);
 }
 
 export function welcomeHomeModel(
@@ -61,17 +61,7 @@ export function welcomeHomeModel(
 ): WelcomeHomeModel | null {
   const trip = welcomeHomeCandidate(trips, today);
   if (!trip || trip.stops.length === 0) return null;
-  const stickers = stampsView(trips, today, "all").stickers;
-  // One sticker per distinct place of this trip, in route order.
-  const seen = new Set<string>();
-  const mine: StickerView[] = [];
-  for (const stop of trip.stops) {
-    const key = placeKey(stop.location.countryCode, stop.location.city);
-    if (seen.has(key)) continue;
-    seen.add(key);
-    const sticker = stickers.find((entry) => entry.key === key);
-    if (sticker) mine.push(sticker);
-  }
+  const mine = routeStickers(trips, today, trip.stops);
   if (mine.length === 0) return null;
 
   const fresh = mine.filter((sticker) => sticker.completedCount <= 1);
