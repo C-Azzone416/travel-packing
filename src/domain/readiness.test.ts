@@ -24,6 +24,7 @@ import {
   TOILETRY_GROUP_ID,
   toiletryBagState,
   toiletryContentsComplete,
+  toiletryItems,
   type PackableItem,
   type ReadinessTrip,
 } from "./toiletry-bag";
@@ -110,11 +111,17 @@ describe("packedTotals", () => {
 });
 
 describe("toiletry selectors", () => {
+  it("lists only Bathroom items in their original order", () => {
+    const items = [paste(), shirt(), brush()];
+    expect(toiletryItems(trip(items))).toEqual([items[0], items[2]]);
+  });
+
   it.each([
     ["none", trip([shirt(3)]), false, "CONTENTS_INCOMPLETE"],
     ["unrelated group", trip([{ ...shirt(3), groupId: "clothes" }]), false, "CONTENTS_INCOMPLETE"],
     ["some", trip([brush(1), paste(0)]), false, "CONTENTS_INCOMPLETE"],
     ["part of one item", trip([brush(1, 2)]), false, "CONTENTS_INCOMPLETE"],
+    ["invalid packed count", trip([brush(Number.NaN)]), false, "CONTENTS_INCOMPLETE"],
     ["above quantity", trip([brush(2)]), true, "ALL_CHECKED_BAG_OUTSIDE"],
     ["all, bag outside", trip([brush(1), paste(1)]), true, "ALL_CHECKED_BAG_OUTSIDE"],
     [
