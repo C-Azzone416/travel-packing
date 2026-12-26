@@ -1,8 +1,9 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { calculateSuggestions as suggest } from "./calc";
 import { editItem, recalculateSuggestions, removeTripItem } from "./item-ops";
 import { configsEqual, previewRecalculation } from "./recalc-preview";
 import { setPacked } from "./readiness";
+import { TOILETRY_GROUP_ID } from "./toiletry-bag";
 import type { Staple, Trip, TripConfig, TripItem } from "./trip";
 
 const CONFIG: TripConfig = {
@@ -92,7 +93,13 @@ describe("previewRecalculation: it is the recalculation, described", () => {
     (_index, config) => {
       let trip = makeTrip();
       trip = pack(trip, "underwear", 3);
-      const preview = previewRecalculation(trip, config, suggest);
+      const calculate = vi.fn(suggest);
+      const preview = previewRecalculation(trip, config, calculate);
+      expect(calculate).toHaveBeenCalledExactlyOnceWith({
+        ...config,
+        start: trip.start,
+        end: trip.end,
+      });
       expect(preview.next).toEqual(recalculateSuggestions(trip, config, suggest));
     },
   );
@@ -223,6 +230,35 @@ describe("previewRecalculation: the user's own work stays", () => {
     expect(preview.next.suppressedSuggestions).toEqual({ "nice-shoes": true });
   });
 
+  it("names suppressed rows in removal order from the same calculation, then memory, then id", () => {
+    const trip = makeTrip(
+      {
+        suppressedSuggestions: {
+          "nice-undergarments": true,
+          "nice-shoes": true,
+          "nice-top": false,
+          "nice-makeup": true,
+        },
+        suggestionMemory: {
+          "nice-shoes": manual("nice-shoes", "Old shoes", 1),
+          "nice-makeup": manual("nice-makeup", "Evening kit", 1),
+        },
+      },
+      { ...CONFIG, niceAttire: false },
+    );
+    const calculated = suggest({ ...CONFIG, start: trip.start, end: trip.end });
+    calculated.items.find((entry) => entry.id === "nice-shoes")!.name = "Evening flats";
+    const calculate = vi.fn(() => calculated);
+    const preview = previewRecalculation(trip, CONFIG, calculate);
+    expect(calculate).toHaveBeenCalledTimes(1);
+    expect(preview.suppressed).toEqual([
+      { id: "nice-undergarments", name: "nice-undergarments" },
+      { id: "nice-shoes", name: "Evening flats" },
+      { id: "nice-makeup", name: "Evening kit" },
+    ]);
+    expect(preview.added.map((line) => line.id)).toEqual(["nice-top", "nice-bottom"]);
+  });
+
   it("turning Nice outfits off removes the nice items, with a packed or edited one flagged; turning it back on restores them with their packed counts", () => {
     let trip = makeTrip();
     trip = pack(trip, "nice-top", 1);
@@ -266,6 +302,31 @@ describe("previewRecalculation: the user's own work stays", () => {
 });
 
 describe("previewRecalculation: Ready and the toiletry bag", () => {
+  it("lists only changed Bathroom quantities, resets the bag and caps the packed count", () => {
+    const lens: TripItem = {
+      ...manual("lens", "Lenses", 7),
+      category: "Bathroom",
+      groupId: TOILETRY_GROUP_ID,
+      packed: 7,
+      stapleCadence: "per night",
+      stapleQty: 1,
+      laundryHalves: true,
+    };
+    const soap = {
+      ...manual("soap", "Soap", 1),
+      category: "Bathroom",
+      groupId: TOILETRY_GROUP_ID,
+      packed: 1,
+    };
+    const trip = makeTrip({ items: [lens, soap], toiletryBagPacked: true });
+    const preview = previewRecalculation(trip, { ...CONFIG, laundry: true }, suggest);
+    expect(preview.bathroomChanges).toEqual(["Lenses 7 → 4"]);
+    expect(preview.bagWillReset).toBe(true);
+    expect(preview.next.toiletryBagPacked).toBe(false);
+    expect(find(preview.next, "lens")).toMatchObject({ qty: 4, packed: 4 });
+    expect(preview.next.suggestionMemory).toEqual({});
+  });
+
   it("says Ready turns off only when the trip is Ready", () => {
     expect(
       previewRecalculation(makeTrip({ ready: true }), { ...CONFIG, laundry: true }, suggest)
