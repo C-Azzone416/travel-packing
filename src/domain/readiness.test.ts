@@ -71,6 +71,7 @@ describe("clampPacked", () => {
     [1.9, 3, 1],
     [Number.NaN, 3, 0],
     [Number.POSITIVE_INFINITY, 3, 0],
+    [Number.NEGATIVE_INFINITY, 3, 0],
   ])("clamp(%s, qty %s) = %s", (packed, qty, expected) => {
     expect(clampPacked(packed, qty)).toBe(expected);
   });
@@ -111,7 +112,10 @@ describe("packedTotals", () => {
 describe("toiletry selectors", () => {
   it.each([
     ["none", trip([shirt(3)]), false, "CONTENTS_INCOMPLETE"],
+    ["unrelated group", trip([{ ...shirt(3), groupId: "clothes" }]), false, "CONTENTS_INCOMPLETE"],
     ["some", trip([brush(1), paste(0)]), false, "CONTENTS_INCOMPLETE"],
+    ["part of one item", trip([brush(1, 2)]), false, "CONTENTS_INCOMPLETE"],
+    ["above quantity", trip([brush(2)]), true, "ALL_CHECKED_BAG_OUTSIDE"],
     ["all, bag outside", trip([brush(1), paste(1)]), true, "ALL_CHECKED_BAG_OUTSIDE"],
     [
       "all, bag in suitcase",
@@ -145,6 +149,12 @@ describe("packed changes", () => {
       trip([shirt(1)]),
       3,
     ],
+    [
+      "toggle overfilled item empties it",
+      (t: ReadinessTrip) => togglePacked(t, "shirt"),
+      trip([shirt(4)]),
+      0,
+    ],
     ["increment", (t: ReadinessTrip) => incrementPacked(t, "shirt"), trip([shirt(1)]), 2],
     ["decrement", (t: ReadinessTrip) => decrementPacked(t, "shirt"), trip([shirt(2)]), 1],
     ["set below zero clamps", (t: ReadinessTrip) => setPacked(t, "shirt", -3), trip([shirt(2)]), 0],
@@ -162,6 +172,7 @@ describe("packed changes", () => {
     const result = ok(command(ready));
     expect(result.trip).toBe(ready);
     expect(result.trip.ready).toBe(true);
+    expect(result.signals).toEqual({ promptBagPlacement: false, reviewPrompt: false });
   });
 
   it.each([
@@ -248,12 +259,43 @@ describe("setPackedMany (All in and its Undo, #386)", () => {
       { itemId: "nope", packed: 1 },
     ]);
     expect(result).toEqual({ ok: false, reason: "ITEM_NOT_FOUND", trip: start });
+    expect(result.trip).toBe(start);
     expect(packedOf(start, "shirt")).toBe(1);
   });
 
-  it("an empty list changes nothing", () => {
-    const start = trip([shirt(1)]);
-    expect(ok(setPackedMany(start, [])).trip).toBe(start);
+  it.each([
+    ["partial", trip([shirt(1)]), false],
+    ["packed", packedPlain(), true],
+    ["ready", packedPlain({ ready: true }), false],
+  ])(
+    "an empty batch keeps a %s trip and reports its current review state",
+    (_name, start, reviewPrompt) => {
+      const result = ok(setPackedMany(start, []));
+      expect(result.trip).toBe(start);
+      expect(result.signals).toEqual({ promptBagPlacement: false, reviewPrompt });
+    },
+  );
+
+  it("keeps the bag prompt when a later entry unchecks the same item", () => {
+    const result = ok(
+      setPackedMany(trip([brush()]), [
+        { itemId: "brush", packed: 1 },
+        { itemId: "brush", packed: 0 },
+      ]),
+    );
+    expect(result.trip.items).toEqual([brush()]);
+    expect(result.signals).toEqual({ promptBagPlacement: true, reviewPrompt: false });
+  });
+
+  it("reviews only the final state when the list was briefly complete", () => {
+    const result = ok(
+      setPackedMany(trip([shirt(2), socks(2)]), [
+        { itemId: "shirt", packed: 3 },
+        { itemId: "socks", packed: 1 },
+      ]),
+    );
+    expect(result.trip.items).toEqual([shirt(3), socks(1)]);
+    expect(result.signals.reviewPrompt).toBe(false);
   });
 
   it("combines the signals: finishing the Bathroom contents offers the bag, and everything packed offers the review", () => {
@@ -267,7 +309,6 @@ describe("setPackedMany (All in and its Undo, #386)", () => {
     expect(result.signals).toEqual({ promptBagPlacement: true, reviewPrompt: false });
     const finish = ok(setPackedMany(trip([shirt(2), socks(2)]), [{ itemId: "shirt", packed: 3 }]));
     expect(finish.signals.reviewPrompt).toBe(true);
-    expect(ok(setPackedMany(packedPlain({ ready: true }), [])).signals.reviewPrompt).toBe(false);
   });
 
   it("unpacking (Undo) revokes Ready and invalidates a placed bag, like unticking", () => {
@@ -316,10 +357,10 @@ describe("toiletry bag", () => {
     });
   });
 
-  it("confirms placement once contents are complete and leaves Ready unchanged", () => {
-    const result = ok(confirmBagPlacement(trip([brush(1), paste(1)])));
+  it.each([true, false])("confirms placement and preserves ready=%s", (ready) => {
+    const result = ok(confirmBagPlacement(trip([brush(1), paste(1)], { ready })));
     expect(result.trip.toiletryBagPacked).toBe(true);
-    expect(result.trip.ready).toBe(false);
+    expect(result.trip.ready).toBe(ready);
   });
 
   it("confirming twice is a no-op", () => {
@@ -354,6 +395,11 @@ describe("toiletry bag", () => {
 });
 
 describe("editItemQty", () => {
+  it("increasing the target does not pack any additional items", () => {
+    const result = ok(editItemQty(trip([shirt(1)]), "shirt", 4));
+    expect(result.trip.items).toEqual([shirt(1, 4)]);
+  });
+
   it("revokes Ready, keeps packed up to the new qty, and leaves the bag for non-Bathroom items", () => {
     const result = ok(editItemQty(packedWithBag({ ready: true }), "shirt", 2)).trip;
     expect(result.ready).toBe(false);
