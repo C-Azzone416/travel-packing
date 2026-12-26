@@ -2,7 +2,7 @@ import { execFileSync, spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { anonymousEnv, derive, install, SDK } from "../../scripts/public-install.mjs";
 
 const packageText = readFileSync("package.json", "utf8");
@@ -164,11 +164,16 @@ describe("anonymousEnv", () => {
 describe("install (real git repository, fake npm)", () => {
   const dirs: string[] = [];
   afterEach(() => dirs.splice(0).forEach((dir) => rmSync(dir, { recursive: true, force: true })));
+  // A linked worktree's pre-push hook can export an absolute GIT_DIR that overrides cwd.
+  const gitEnv = { PATH: process.env.PATH };
   const git = (cwd: string, ...args: string[]) =>
     execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@t", ...args], {
       cwd,
+      env: gitEnv,
       stdio: "pipe",
     });
+  const gitStatus = (file: string, args: string[], cwd: string) =>
+    spawnSync(file, args, { cwd, env: gitEnv, stdio: "pipe" }).status ?? 1;
   function repo(
     files: Record<string, string> = {
       "package.json": packageText,
@@ -193,9 +198,7 @@ describe("install (real git repository, fake npm)", () => {
   const runWith =
     (npm: Run): Run =>
     (file, args, options) =>
-      file === "npm"
-        ? npm(file, args, options)
-        : (spawnSync(file, args, { cwd: options.cwd, stdio: "pipe" }).status ?? 1);
+      file === "npm" ? npm(file, args, options) : gitStatus(file, args, options.cwd);
   const sameBytes = (dir: string) =>
     ["package.json", "package-lock.json", ".npmrc"].every(
       (n) =>
@@ -208,6 +211,25 @@ describe("install (real git repository, fake npm)", () => {
     GH_TOKEN: "x",
     DATABASE_URL: "must-not-reach-npm-db",
   };
+
+  it("uses the scratch repository for both setup and verification inside a Git hook", () => {
+    const parent = mkdtempSync(join(tmpdir(), "pi-hook-"));
+    dirs.push(parent);
+    const index = join(parent, "index");
+    writeFileSync(index, "parent index");
+    vi.stubEnv("GIT_DIR", join(parent, ".git"));
+    vi.stubEnv("GIT_WORK_TREE", parent);
+    vi.stubEnv("GIT_INDEX_FILE", index);
+    try {
+      const cwd = repo();
+      expect(install({ cwd, env, run: runWith(() => 0) })).toBe(0);
+      expect(existsSync(join(cwd, ".git"))).toBe(true);
+      expect(existsSync(join(parent, ".git"))).toBe(false);
+      expect(readFileSync(index, "utf8")).toBe("parent index");
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
 
   it("runs npm on derived, token-free, .npmrc-free inputs, then restores the exact bytes and proves it", () => {
     const cwd = repo();
@@ -272,7 +294,7 @@ describe("install (real git repository, fake npm)", () => {
       file === "npm"
         ? 0
         : (writeFileSync(join(o.cwd, "package.json"), `${packageText} `),
-          spawnSync(file, args, { cwd: o.cwd, stdio: "pipe" }).status ?? 1);
+          gitStatus(file, args, o.cwd));
     expect(() => install({ cwd, env, run: dirty })).toThrow(/differ from git/);
   });
 
