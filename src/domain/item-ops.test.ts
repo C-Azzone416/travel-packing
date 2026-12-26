@@ -448,6 +448,16 @@ describe("removeTripItem", () => {
 });
 
 describe("recalculateSuggestions", () => {
+  it("skips empty slots returned by a calculator without losing later suggestions", () => {
+    const trip = makeTrip();
+    const actual = recalculateSuggestions(trip, CONFIG, (input) => {
+      const result = suggest(input);
+      const items = new Array<(typeof result.items)[number]>(1);
+      return { ...result, items: items.concat(result.items) };
+    });
+    expect(actual).toEqual(recalculateSuggestions(trip, CONFIG, suggest));
+  });
+
   it("keeps a weather-split list split: no Everyday tops or bottoms are added beside it (epic #107)", () => {
     const base = makeTrip();
     const split = {

@@ -3,6 +3,7 @@ import { calculateSuggestions as suggest } from "./calc";
 import { editItem, recalculateSuggestions, removeTripItem } from "./item-ops";
 import { configsEqual, previewRecalculation } from "./recalc-preview";
 import { setPacked } from "./readiness";
+import { TOILETRY_GROUP_ID } from "./toiletry-bag";
 import type { Staple, Trip, TripConfig, TripItem } from "./trip";
 
 const CONFIG: TripConfig = {
@@ -301,6 +302,31 @@ describe("previewRecalculation: the user's own work stays", () => {
 });
 
 describe("previewRecalculation: Ready and the toiletry bag", () => {
+  it("lists only changed Bathroom quantities, resets the bag and caps the packed count", () => {
+    const lens: TripItem = {
+      ...manual("lens", "Lenses", 7),
+      category: "Bathroom",
+      groupId: TOILETRY_GROUP_ID,
+      packed: 7,
+      stapleCadence: "per night",
+      stapleQty: 1,
+      laundryHalves: true,
+    };
+    const soap = {
+      ...manual("soap", "Soap", 1),
+      category: "Bathroom",
+      groupId: TOILETRY_GROUP_ID,
+      packed: 1,
+    };
+    const trip = makeTrip({ items: [lens, soap], toiletryBagPacked: true });
+    const preview = previewRecalculation(trip, { ...CONFIG, laundry: true }, suggest);
+    expect(preview.bathroomChanges).toEqual(["Lenses 7 → 4"]);
+    expect(preview.bagWillReset).toBe(true);
+    expect(preview.next.toiletryBagPacked).toBe(false);
+    expect(find(preview.next, "lens")).toMatchObject({ qty: 4, packed: 4 });
+    expect(preview.next.suggestionMemory).toEqual({});
+  });
+
   it("says Ready turns off only when the trip is Ready", () => {
     expect(
       previewRecalculation(makeTrip({ ready: true }), { ...CONFIG, laundry: true }, suggest)

@@ -276,12 +276,12 @@ export function recalculateWithSuggestions<T extends Trip>(
   const weatherClothing = oldItems.some((entry) => WEATHER_CLOTHING_IDS.has(entry.id));
 
   const nextSuggested: TripItem[] = [];
-  for (const suggestion of calculated.items) {
-    if (weatherClothing && (suggestion.id === "tops" || suggestion.id === "bottoms")) continue;
-    if (suppressed[suggestion.id]) continue;
+  calculated.items.forEach((suggestion) => {
+    if (weatherClothing && (suggestion.id === "tops" || suggestion.id === "bottoms")) return;
+    if (suppressed[suggestion.id]) return;
     const identity = canonicalItemId(suggestion.id);
     const matches = (entry: TripItem) => canonicalItemId(entry.id) === identity;
-    if (nonCalculated.some(matches)) continue;
+    if (nonCalculated.some(matches)) return;
 
     const existing = oldItems.find(matches);
     const source = existing ?? Object.values(memory).find(matches);
@@ -317,7 +317,7 @@ export function recalculateWithSuggestions<T extends Trip>(
       else delete merged.groupId;
     }
     nextSuggested.push(merged);
-  }
+  });
 
   const recalculated: T = {
     ...trip,
