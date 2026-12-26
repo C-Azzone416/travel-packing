@@ -71,6 +71,12 @@ describe("the deterministic sticker rule", () => {
 describe("Stamps view", () => {
   const today = "2026-10-16";
 
+  it("filters an ongoing trip by its start year when it spans New Year", () => {
+    const ongoing = { start: "2025-12-30", end: "2026-01-02" };
+    expect(tripMatchesFilter(ongoing, "year", "2026-01-01")).toBe(false);
+    expect(tripMatchesFilter(ongoing, "rolling", "2026-01-01")).toBe(true);
+  });
+
   it("selects route stickers by country and city, in stop order, skipping missing places", () => {
     const first = trip("Portland", "US", "2026-07-01", "2026-07-03");
     const second = trip("Portland", "AU", "2026-08-01", "2026-08-03");
@@ -230,7 +236,7 @@ describe("Stamps view", () => {
     expect(view.stickers.find((entry) => entry.place === "Portland")?.region).toBe("UNITED STATES");
     expect(view.totals.countries).toBe(1);
     expect(stampTripView(dayTrip, today).facts).toContain("drive · PDX · day trip");
-    expect(stampTripView(overnight, today).facts).toContain("1 night");
+    expect(stampTripView(overnight, today).facts).toMatch(/1 night$/);
     expect(stampTripView(noStops, today)).toMatchObject({
       code: "",
       stickerColour: null,
@@ -254,6 +260,7 @@ describe("Stamps view", () => {
       code: "LIS",
       region: "LISBON DISTRICT",
       monthYear: "Sep 2026",
+      accessibleName: "Lisbon, Sep 2026, inked, 1 trip",
       tripId: completed.id,
       upcoming: false,
     });
@@ -326,8 +333,10 @@ describe("unknown dates in Stamps", () => {
     expect(view.pastTrips).toEqual([]);
     expect(tripMatchesFilter(item, "year", today)).toBe(false);
     expect(tripMatchesFilter(item, "rolling", today)).toBe(false);
-    expect(stampTripView(item, today).facts).not.toMatch(/day trip|night/);
-    expect(stampTripView(item, today).eyebrow).not.toMatch(/Upcoming/);
+    const card = stampTripView(item, today);
+    expect(card.monthYear).toBe("Date not set");
+    expect(card.facts).not.toMatch(/day trip|night/);
+    expect(card.eyebrow).not.toMatch(/Upcoming/);
     expect(JSON.stringify(item)).toBe(before);
   });
   it("keeps boundaries and requires a valid today", () => {

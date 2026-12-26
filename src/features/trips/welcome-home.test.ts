@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import type { LifecycleTrip } from "@/domain/trip-lifecycle";
 import type { SampleLocation, TripStop } from "@/domain/trip-stops";
 import { sampleLifecycleState } from "./fixtures";
@@ -192,18 +192,18 @@ describe("welcomeHomeModel", () => {
 });
 
 describe("seen on this device", () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
   it("tolerates a browser that denies access to localStorage itself", () => {
     vi.stubGlobal("window", {
       get localStorage() {
         throw new Error("blocked");
       },
     });
-    try {
-      expect(readWelcomeSeen()).toEqual([]);
-      expect(() => markWelcomeSeen("a")).not.toThrow();
-    } finally {
-      vi.unstubAllGlobals();
-    }
+    expect(readWelcomeSeen()).toEqual([]);
+    expect(() => markWelcomeSeen("a")).not.toThrow();
   });
 
   const memory = (initial?: string) => {
@@ -213,6 +213,14 @@ describe("seen on this device", () => {
       setItem: (key: string, value: string) => void data.set(key, value),
     };
   };
+
+  it("uses the browser's local storage when no adapter is supplied", () => {
+    const localStorage = memory('["earlier"]');
+    vi.stubGlobal("window", { localStorage });
+    markWelcomeSeen("new");
+    expect(localStorage.getItem(WELCOME_SEEN_KEY)).toBe('["earlier","new"]');
+    expect(readWelcomeSeen()).toEqual(["earlier", "new"]);
+  });
 
   it("remembers a dismissed trip once, and keeps the earlier ones", () => {
     const storage = memory();
