@@ -11,6 +11,7 @@ import {
   checkboxName,
   cubeFromQuery,
   cubeNote,
+  editName,
   filterCounts,
   filterItems,
   headline,
@@ -38,6 +39,12 @@ describe("quantity counting", () => {
     expect(quantityCount([])).toEqual({ packed: 0, total: 0 });
   });
 
+  it("counts the populated rows in a sparse list", () => {
+    const rows = new Array<TripItem>(2);
+    rows[1] = item("socks", 3, 2);
+    expect(quantityCount(rows)).toEqual({ packed: 2, total: 3 });
+  });
+
   it("the headline is the quantity over every cube, with what is left and the percent", () => {
     const all = trip([
       item("socks", 10, 4),
@@ -50,9 +57,25 @@ describe("quantity counting", () => {
   it("counts rows for the filter pills and lists them the same way", () => {
     const rows = [item("socks", 11, 11), item("tees", 6, 2), item("belt", 1, 0)];
     expect(filterCounts(rows)).toEqual({ all: 3, toPack: 2, packed: 1 });
-    expect(filterItems(rows, "all")).toHaveLength(3);
+    const all = filterItems(rows, "all");
+    expect(all).toEqual(rows);
+    expect(all).not.toBe(rows);
     expect(filterItems(rows, "to-pack").map((entry) => entry.id)).toEqual(["tees", "belt"]);
     expect(filterItems(rows, "packed").map((entry) => entry.id)).toEqual(["socks"]);
+  });
+
+  it("treats an overfilled row as packed across the filters", () => {
+    const rows = [item("belt", 1, 2)];
+    expect(filterCounts(rows)).toEqual({ all: 1, toPack: 0, packed: 1 });
+    expect(filterItems(rows, "packed")).toEqual(rows);
+    expect(filterItems(rows, "to-pack")).toEqual([]);
+  });
+
+  it("distinguishes return items on both controls, with the quantity only on the checkbox", () => {
+    const row = item("Socks", 2, 0, { section: "return" });
+    expect(checkboxName(row)).toBe("Socks, 2, return outfit");
+    expect(editName(row)).toBe("Socks, return outfit");
+    expect(editName(item("Socks", 2, 0))).toBe("Socks");
   });
 
   it("names a checkbox with its count only when there is more than one", () => {
@@ -97,6 +120,20 @@ describe("the cubes to draw", () => {
       (view) => view.cube === "weather",
     )!;
     expect(packedRain.alert).toBe(false);
+  });
+
+  it("keeps interleaved rows in list order and alerts on one unfinished weather item", () => {
+    const umbrella = item("weather-umbrella", 1, 1);
+    const moved = item("coat", 3, 1, { cube: "weather" });
+    const sample = trip([umbrella, item("tops", 2, 1), moved]);
+    const weather = buildCubeViews(sample).find((view) => view.cube === "weather");
+    expect(weather).toMatchObject({
+      items: [umbrella, moved],
+      label: "Rain gear",
+      total: 4,
+      packed: 2,
+      alert: true,
+    });
   });
 
   it("flags Toiletries Morning of by default, follows the saved flags, and honours a Pack last item", () => {
@@ -233,6 +270,7 @@ describe("weather suggestions", () => {
   };
 
   it("finds the stop a reason names, or none", () => {
+    expect(stopIndexFor("Rain likely in Lisbon, Oct 3–5", ["Lisbon", "Porto"])).toBe(0);
     expect(stopIndexFor("Rain likely in Porto, Oct 3–5", ["Lisbon", "Porto"])).toBe(1);
     expect(stopIndexFor("Mostly warm days", ["Lisbon", "Porto"])).toBeNull();
     expect(stopIndexFor("anything", [""])).toBeNull();

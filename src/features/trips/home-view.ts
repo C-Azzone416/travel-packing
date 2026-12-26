@@ -4,13 +4,7 @@
 
 import { parseDate } from "@/domain/calc";
 import { canonicalItemId } from "@/domain/item-identity";
-import {
-  CUBE_LABELS,
-  itemCube,
-  morningOfCubesFor,
-  weatherCubeLabel,
-  type Cube,
-} from "@/domain/cubes";
+import { cubeLabel, itemCube, itemsByCube, morningOfCubesFor, type Cube } from "@/domain/cubes";
 import { tripPhase, type LifecycleTrip, type TripPhase } from "@/domain/trip-lifecycle";
 import { hereStopIndex, remainingWeather } from "@/features/trip/weather-remaining";
 import { packingButtonLabel } from "@/lib/trip-phase-copy";
@@ -25,7 +19,7 @@ import { daysBetween, type TripStop } from "@/domain/trip-stops";
 import type { StopWeather } from "@/domain/weather/types";
 import { diffRecommendations } from "@/domain/weather/diff";
 import { WEATHER_RULES, recommendPacking } from "@/domain/weather/recommend";
-import { toSuggestions } from "@/features/trip/packing/packing-model";
+import { PACKING_CUBE_ORDER, toSuggestions } from "@/features/trip/packing/packing-model";
 import { isDayTrip } from "@/domain/short-trip";
 import { defaultFormatRange } from "@/domain/weather/recommend";
 import { displayTemperature, weatherRowView } from "@/features/trip/weather-view";
@@ -33,16 +27,6 @@ import type { TemperatureUnit } from "@/server/data/weather-store";
 import { stampsView, type PastTripView, type StickerView } from "@/features/stamps/stamps-view";
 
 // ---------------------------------------------------------------- cubes
-
-/** The Home suitcase order (spec): the weather cube sits third and only exists when the trip has one. */
-const HOME_CUBE_ORDER: readonly Cube[] = [
-  "clothing",
-  "toiletries",
-  "weather",
-  "tech",
-  "documents",
-  "misc",
-];
 
 export interface CubeSummary {
   cube: Cube;
@@ -111,11 +95,7 @@ export function cubeSummaries(
   trip: LifecycleTrip,
   weather: WeatherNoteInput = { cities: [] },
 ): CubeSummary[] {
-  const byCube = new Map<Cube, LifecycleTrip["items"]>();
-  for (const item of trip.items) {
-    const cube = itemCube(item);
-    byCube.set(cube, [...(byCube.get(cube) ?? []), item]);
-  }
+  const byCube = itemsByCube(trip.items);
   // A day trip has no "Morning of": you are home the same day (#412).
   const morning = new Set(
     isDayTrip(trip) ? [] : morningOfCubesFor(trip.items, trip.morningOfCubes),
@@ -123,13 +103,12 @@ export function cubeSummaries(
   const international = isInternational(trip);
   const flying = trip.travelMode === "fly";
 
-  return HOME_CUBE_ORDER.flatMap((cube): CubeSummary[] => {
+  return PACKING_CUBE_ORDER.flatMap((cube): CubeSummary[] => {
     const items = byCube.get(cube) ?? [];
     const total = items.reduce((sum, item) => sum + item.qty, 0);
     if (total === 0) return [];
     const packed = items.reduce((sum, item) => sum + Math.min(item.packed, item.qty), 0);
-    const name =
-      cube === "weather" ? weatherCubeLabel(items.map((item) => item.id)) : CUBE_LABELS[cube];
+    const name = cubeLabel(cube, items);
 
     // Notes in priority order: weather, passport, 3.4 oz; the first two are shown (spec section 5).
     const notes: string[] = [];
