@@ -223,7 +223,7 @@ function groupVisits(
 ): Map<string, PlaceGroup> {
   const groups = new Map<string, PlaceGroup>();
 
-  for (const trip of matching) {
+  matching.forEach((trip) => {
     const status = stampStatus(trip, today);
     const seen = new Set<string>();
     trip.stops.forEach((stop, stopIndex) => {
@@ -239,7 +239,7 @@ function groupVisits(
       ).push({ trip, stopIndex });
       groups.set(key, group);
     });
-  }
+  });
 
   return groups;
 }
@@ -287,7 +287,8 @@ export function routeStickers(
   today: string,
   stops: readonly TripStop[],
 ): StickerView[] {
-  const keys = new Set(stops.map(placeKey));
+  const keys = new Set<string>();
+  for (const stop of stops) keys.add(placeKey(stop));
   const groups = groupVisits(trips, today, keys);
   const stickers: StickerView[] = [];
   for (const key of keys) {

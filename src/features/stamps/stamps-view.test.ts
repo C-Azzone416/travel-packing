@@ -5,6 +5,7 @@ import type { SampleLocation } from "@/domain/trip-stops";
 import {
   filterLabel,
   placeHash,
+  routeStickers,
   stampTripView,
   stickerLook,
   stampsView,
@@ -69,6 +70,18 @@ describe("the deterministic sticker rule", () => {
 
 describe("Stamps view", () => {
   const today = "2026-10-16";
+
+  it("selects route stickers by country and city, in stop order, skipping missing places", () => {
+    const first = trip("Portland", "US", "2026-07-01", "2026-07-03");
+    const second = trip("Portland", "AU", "2026-08-01", "2026-08-03");
+    const missing = trip("Porto", "PT", "2026-09-01", "2026-09-03");
+    first.stampLabels = ["P22", null];
+    const trips = [first, second];
+    const stops = [...first.stops, ...missing.stops, ...second.stops, ...first.stops];
+    const [australia, usa] = stampsView(trips, today, "all").stickers;
+    expect(routeStickers(trips, today, stops)).toEqual([usa, australia]);
+    expect(usa.code).toBe("P22");
+  });
 
   it("groups repeat places, keeps upcoming places dashed, and counts completed trips", () => {
     const first = trip("Portland", "US", "2026-04-01", "2026-04-03", {
