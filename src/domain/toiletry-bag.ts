@@ -28,8 +28,13 @@ export function toiletryItems<I extends PackableItem>(trip: ReadinessTrip<I>): I
 
 /** True only when toiletries exist and every one is fully packed. */
 export function toiletryContentsComplete(trip: ReadinessTrip): boolean {
-  const contents = toiletryItems(trip);
-  return contents.length > 0 && contents.every((item) => item.packed >= item.qty);
+  let hasContents = false;
+  const complete = trip.items.every((item) => {
+    if (!isToiletryItem(item)) return true;
+    hasContents = true;
+    return item.packed >= item.qty;
+  });
+  return hasContents && complete;
 }
 
 export function toiletryBagState(trip: ReadinessTrip): ToiletryBagState {
