@@ -1,10 +1,10 @@
 name: CI
 
-# #455 containment. Every PR runs only credential-free scans and a red required ci gate.
-# Installs run only on develop/main pushes, in the `reviewed-package-ci` environment (branches develop and main only,
-# deployment:false: no deployment object). Every install is anonymous from the public registry: no package credential is read
-# anywhere. The environment binding stays as a harmless branch boundary (docs/ci.md). This YAML cannot restrict an edited
-# workflow on those branches: the agent author, fresh PR review and security review before each protected merge are that gate.
+# #455. A pull request into develop runs the real validation with nothing to steal: anonymous installs from the public registry,
+# no secret but the read-only GITHUB_TOKEN, no environment, a read-only token and no deploy. A pull request into main runs only the
+# scans and the tree bridge. Only the `deploy` job, on a push to develop, receives secrets. These rules are checked by
+# `npm run check:workflows`, which detects drift but cannot stop a same-repository pull request from editing this file, so the
+# repository must hold no repository-level secret (docs/ci.md).
 on:
   pull_request:
     branches:
@@ -25,23 +25,21 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
-  # The mode job and every install job are excluded from PRs, including drafts.
+  # The mode job and every install job run for pull requests into develop and for develop/main pushes, never for a PR into main.
   mode:
-    if: github.event_name == 'push' && (github.ref == 'refs/heads/develop' || github.ref == 'refs/heads/main') && github.ref_protected
+    if: (github.event_name == 'pull_request' && github.base_ref == 'develop') || (github.event_name == 'push' && (github.ref == 'refs/heads/develop' || github.ref == 'refs/heads/main') && github.ref_protected)
     # #397: pinned; ubuntu-latest (Ubuntu 26) lacks libicudata.so.74 for Playwright WebKit. Unpin after a Playwright bump supports Ubuntu 26.
     runs-on: ubuntu-24.04
-    environment:
-      name: reviewed-package-ci
-      deployment: false
     timeout-minutes: 10
     permissions:
       contents: read
-      pull-requests: read # lists the pull requests of a commit
-      actions: read # reads earlier `ci` runs
+      pull-requests: read # reads whether the pull request is a draft right now
     outputs:
       mode: ${{ steps.mode.outputs.mode }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
@@ -58,9 +56,7 @@ jobs:
         id: mode
         env:
           EVENT_NAME: ${{ github.event_name }}
-          REF: ${{ github.ref }}
           PR_NUMBER: ${{ github.event.pull_request.number }} # the draft flag is read live: the event payload can be stale
-          SHA: ${{ github.event.pull_request.head.sha || github.sha }}
           GH_TOKEN: ${{ github.token }}
         run: npx tsx scripts/ci-mode.ts
 
@@ -128,14 +124,13 @@ jobs:
 
   checks:
     needs: scan
-    if: github.event_name == 'push' && (github.ref == 'refs/heads/develop' || github.ref == 'refs/heads/main') && github.ref_protected
+    if: (github.event_name == 'pull_request' && github.base_ref == 'develop') || (github.event_name == 'push' && (github.ref == 'refs/heads/develop' || github.ref == 'refs/heads/main') && github.ref_protected)
     runs-on: ubuntu-24.04
-    environment:
-      name: reviewed-package-ci
-      deployment: false
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
@@ -175,14 +170,13 @@ jobs:
   # Unit and integration tests with the 90% coverage gate.
   unit:
     needs: mode
-    if: github.event_name == 'push' && (github.ref == 'refs/heads/develop' || github.ref == 'refs/heads/main') && github.ref_protected && needs.mode.outputs.mode == 'full'
+    if: ((github.event_name == 'pull_request' && github.base_ref == 'develop') || (github.event_name == 'push' && (github.ref == 'refs/heads/develop' || github.ref == 'refs/heads/main') && github.ref_protected)) && needs.mode.outputs.mode == 'full'
     runs-on: ubuntu-24.04
-    environment:
-      name: reviewed-package-ci
-      deployment: false
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
@@ -230,14 +224,13 @@ jobs:
   # no test-only code and no secrets. Both bundlers.
   build:
     needs: mode
-    if: github.event_name == 'push' && (github.ref == 'refs/heads/develop' || github.ref == 'refs/heads/main') && github.ref_protected && needs.mode.outputs.mode == 'full'
+    if: ((github.event_name == 'pull_request' && github.base_ref == 'develop') || (github.event_name == 'push' && (github.ref == 'refs/heads/develop' || github.ref == 'refs/heads/main') && github.ref_protected)) && needs.mode.outputs.mode == 'full'
     runs-on: ubuntu-24.04
-    environment:
-      name: reviewed-package-ci
-      deployment: false
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
@@ -343,14 +336,13 @@ jobs:
   # never deployed and lives for a day, only in this workflow run.
   e2e-build:
     needs: mode
-    if: github.event_name == 'push' && (github.ref == 'refs/heads/develop' || github.ref == 'refs/heads/main') && github.ref_protected && needs.mode.outputs.mode == 'full'
+    if: ((github.event_name == 'pull_request' && github.base_ref == 'develop') || (github.event_name == 'push' && (github.ref == 'refs/heads/develop' || github.ref == 'refs/heads/main') && github.ref_protected)) && needs.mode.outputs.mode == 'full'
     runs-on: ubuntu-24.04
-    environment:
-      name: reviewed-package-ci
-      deployment: false
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
@@ -383,11 +375,8 @@ jobs:
   e2e:
     name: e2e (${{ matrix.project }})
     needs: [mode, e2e-build]
-    if: github.event_name == 'push' && (github.ref == 'refs/heads/develop' || github.ref == 'refs/heads/main') && github.ref_protected && needs.mode.outputs.mode == 'full'
+    if: ((github.event_name == 'pull_request' && github.base_ref == 'develop') || (github.event_name == 'push' && (github.ref == 'refs/heads/develop' || github.ref == 'refs/heads/main') && github.ref_protected)) && needs.mode.outputs.mode == 'full'
     runs-on: ubuntu-24.04
-    environment:
-      name: reviewed-package-ci
-      deployment: false
     timeout-minutes: 30
     strategy:
       fail-fast: false
@@ -401,6 +390,8 @@ jobs:
             browser: chromium
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
@@ -498,8 +489,8 @@ jobs:
   # THE required check. It stays named `ci` (the review gate, the production release check and the deploy all read it by
   # name), runs even when something above failed or was cancelled, and decides from the mode:
   #   full   - every job above succeeded (a skipped or cancelled job is a failure);
-  #   reused - the checks succeeded and the heavy jobs were skipped on purpose (or succeeded);
   #   quick  - always red: this is a draft, the full validation did not run.
+  # A pull request into main is the exception: it passes on the scan and the tree bridge alone.
   ci:
     needs: [mode, scan, checks, unit, build, e2e-build, e2e, bridge]
     if: always()
@@ -521,7 +512,11 @@ jobs:
             echo "tree validated on develop"
             exit 0
           fi
-          [ "$GITHUB_EVENT_NAME" = push ] || fail "#455: Private validation is blocked. Public scans alone cannot approve a pull request."
+          case "$GITHUB_EVENT_NAME" in
+            push) ;;
+            pull_request) [ "$GITHUB_BASE_REF" = develop ] || fail "A pull request into main passes only through a successful tree bridge." ;;
+            *) fail "unexpected event" ;;
+          esac
           [ "$(result scan)" = success ] || fail "the scan job did not succeed"
           [ "$(result mode)" = success ] || fail "the mode job did not succeed"
           [ "$(result checks)" = success ] || fail "the checks job did not succeed"
@@ -530,22 +525,17 @@ jobs:
               for job in unit build e2e-build e2e; do
                 [ "$(result "$job")" = success ] || fail "the $job job did not succeed"
               done ;;
-            reused)
-              for job in unit build e2e-build e2e; do
-                case "$(result "$job")" in success|skipped) ;; *) fail "the $job job did not succeed" ;; esac
-              done ;;
             quick) fail "Cheap checks passed, but the full validation did not run on this draft." ;;
             *) fail "unknown mode" ;;
           esac
 
-  # The preview deploy runs after, and only after, a green full-or-reused `ci` on a push to develop. Native `needs:` means
-  # no job sits polling for CI. The deploy workflow is the same file the manual production run uses; it decides its own
-  # target from this event (a push to develop can only mean preview) and never deploys production here.
+  # The preview deploy runs after, and only after, a green `ci` on a push to develop. Native `needs:` means no job sits polling
+  # for CI. The deploy workflow is the same file the manual production run uses; it decides its own target from this event (a push
+  # to develop can only mean preview) and never deploys production here.
   deploy:
     needs: ci
     # Not just `needs: ci`: a job with no status function in its `if` gets an implicit success() that is false when ANY ancestor was
-    # skipped, and a reused push skips the heavy jobs behind `ci`. So gate on ci's own result (it already means "everything passed, or
-    # the identical files already did") and name the status function explicitly. Without it no reused push would ever deploy (#105).
+    # skipped, and a push skips the `bridge` job behind `ci`. So gate on ci's own result and name the status function explicitly (#105).
     if: ${{ !cancelled() && needs.ci.result == 'success' && github.event_name == 'push' && github.ref == 'refs/heads/develop' }}
     permissions:
       contents: read
