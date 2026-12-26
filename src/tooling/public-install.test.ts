@@ -165,7 +165,7 @@ describe("install (real git repository, fake npm)", () => {
   const dirs: string[] = [];
   afterEach(() => dirs.splice(0).forEach((dir) => rmSync(dir, { recursive: true, force: true })));
   // A linked worktree's pre-push hook can export an absolute GIT_DIR that overrides cwd.
-  const gitEnv = { PATH: process.env.PATH };
+  const gitEnv: NodeJS.ProcessEnv = { PATH: process.env.PATH, NODE_ENV: "test" };
   const git = (cwd: string, ...args: string[]) =>
     execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@t", ...args], {
       cwd,
