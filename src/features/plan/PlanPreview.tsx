@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useMemo, useState, type ReactNode } from "react";
+import { startTransition, useEffect, useMemo, useState, type ReactNode } from "react";
 import { CountdownBadge, LuggageTag, Suitcase } from "@/components/suitcase";
 import { Icon } from "@/components/ui/Icon";
 import type { RoutePoint, TravelMode } from "@/domain/route-map/geometry";
@@ -63,7 +63,8 @@ function PreviewMap({
         render({ points, mode, size }).then(
           (node) => {
             if (cancelled) return;
-            if (node) setDrawn({ key, node });
+            // The node can still be streaming in. As a transition it waits for the rest without holding up clicks (#657).
+            if (node) startTransition(() => setDrawn({ key, node }));
             else if (left > 0) attempt(left - 1, RETRY_MS);
           },
           () => {
