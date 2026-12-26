@@ -7,6 +7,7 @@ import {
   normaliseName,
   tripItemsFromList,
   type SavedList,
+  type SavedListItem,
 } from "./saved-lists";
 import { TOILETRY_GROUP_ID } from "./toiletry-bag";
 
@@ -72,6 +73,41 @@ describe("applySavedLists", () => {
     expect(result.planned).toHaveLength(1);
     expect(result.duplicates).toHaveLength(1);
     expect(result.duplicates[0].items.map((item) => item.listId)).toEqual(["", "a"]);
+  });
+
+  it("keeps draft key order and all matching rows, even when the list order differs", () => {
+    const draft = [draftItem("Cord", "Tech"), draftItem("Plug", "Tech"), draftItem("CORD", "Tech")];
+    const { duplicates } = applySavedLists(draft, [
+      list("a", [
+        ["1", "Plug", "Tech", 2],
+        ["2", "Cord", "Tech", 1],
+      ]),
+    ]);
+    expect(duplicates.map(({ items }) => items.map((item) => item.id))).toEqual([
+      ["d-Cord", "d-CORD", "saved:a:2"],
+      ["d-Plug", "saved:a:1"],
+    ]);
+  });
+
+  it("keeps rows with empty list IDs without counting them as draft or planned matches", () => {
+    const { planned, duplicates } = applySavedLists(
+      [draftItem("A", "Tech"), draftItem("C", "Tech")],
+      [
+        list("", [
+          ["1", "A", "Tech", 1],
+          ["2", "B", "Tech", 1],
+          ["3", "C", "Tech", 1],
+        ]),
+        list("l", [
+          ["4", "B", "Tech", 1],
+          ["5", "C", "Tech", 1],
+        ]),
+      ],
+    );
+    expect(planned).toHaveLength(5);
+    expect(duplicates.map(({ items }) => items.map((item) => item.id))).toEqual([
+      ["d-C", "saved::3", "saved:l:5"],
+    ]);
   });
 
   it("does not treat the same name in a different category as a duplicate", () => {
@@ -208,6 +244,34 @@ describe("listCollisions (#170, the apply-time safety check)", () => {
 
   it("reports nothing when the trip has no items yet, even if the list repeats a row inside itself", () => {
     expect(listCollisions([], beach)).toEqual([]);
+  });
+
+  it("still rejects a missing list row when the trip has no items", () => {
+    const sparse = { ...beach, items: new Array<SavedListItem>(1) };
+    expect(() => listCollisions([], sparse)).toThrow(TypeError);
+  });
+
+  it("reports nothing when the list has no items", () => {
+    expect(listCollisions([draftItem("Towel", "Other essentials")], list("empty", []))).toEqual([]);
+  });
+
+  it("orders groups by the list and keeps existing rows first, even with an empty list id", () => {
+    const existing = [
+      draftItem("Sunscreen", "Bathroom"),
+      draftItem("Towel", "Other essentials"),
+      draftItem("TÓWEL", "Other essentials"),
+    ];
+    const groups = listCollisions(existing, { ...beach, id: "" });
+    expect(groups.map((group) => group.key)).toEqual([
+      "towel\u0000Other essentials",
+      "sunscreen\u0000Bathroom",
+    ]);
+    expect(groups.map(({ items }) => items.map((item) => item.id))).toEqual([
+      ["d-Towel", "d-TÓWEL", "saved::a", "saved::c"],
+      ["d-Sunscreen", "saved::b"],
+    ]);
+    expect(groups[1].items[0]).toEqual({ ...existing[0], listId: "" });
+    expect(groups[1].items[1]).toMatchObject({ groupId: TOILETRY_GROUP_ID, packed: 0, listId: "" });
   });
 
   it("reports a group for each list row that matches an item the trip already has (name and category, normalised)", () => {
