@@ -217,7 +217,8 @@ describe("deployed dependency guard", () => {
       "map source in another workspace",
       (f) => {
         const sibling = fixture();
-        const source = relative(f.root, join(sibling.root, ".next/app.js"));
+        // Use a leaf file so a separate trace check cannot cause the same diagnostic.
+        const source = relative(f.root, join(sibling.root, ".next/dep.js"));
         f.write(f.config, { ...f.functionConfig, filePathMap: { ...f.map, x: source } });
       },
       missingReference,
