@@ -1,0 +1,140 @@
+{
+  "mode": [
+    ["npm ci --ignore-scripts"],
+    ["npm rebuild esbuild unrs-resolver && node scripts/install-hooks.mjs"],
+    ["npx tsx scripts/ci-mode.ts"]
+  ],
+  "bridge": [["node scripts/ci-tree-bridge.mjs"]],
+  "scan": [
+    [
+      "archive=\"$RUNNER_TEMP/actionlint.tar.gz\"",
+      "curl -sSfL -o \"$archive\" \\",
+      "  \"https://github.com/rhysd/actionlint/releases/download/v${ACTIONLINT_VERSION}/actionlint_${ACTIONLINT_VERSION}_linux_amd64.tar.gz\"",
+      "echo \"${ACTIONLINT_SHA256}  ${archive}\" | sha256sum -c -",
+      "tar -xzf \"$archive\" -C \"$RUNNER_TEMP\" actionlint",
+      "\"$RUNNER_TEMP/actionlint\" -color"
+    ],
+    ["node --experimental-strip-types scripts/check-ci-contract.ts"]
+  ],
+  "checks": [
+    ["npm ci --ignore-scripts"],
+    ["npm rebuild esbuild unrs-resolver && node scripts/install-hooks.mjs"],
+    ["npm run check:repo-hygiene"],
+    ["npm run check:workflows"],
+    ["npm run check:audit"],
+    [
+      "npm ci --prefix tools/vercel-cli --ignore-scripts",
+      "tools/vercel-cli/node_modules/.bin/vercel --version",
+      "node --test tools/vercel-cli/compatibility.test.mjs"
+    ],
+    ["npm run lint"],
+    ["npm run typecheck"]
+  ],
+  "unit": [
+    ["npm ci --ignore-scripts"],
+    ["npm rebuild esbuild unrs-resolver && node scripts/install-hooks.mjs"],
+    ["npm run test:tz"],
+    ["npm run test:coverage 2>&1 | tee coverage-summary.txt"],
+    [
+      "{",
+      "  echo '## Coverage'",
+      "  echo '```'",
+      "  cat coverage-summary.txt 2>/dev/null || echo 'no coverage output'",
+      "  echo '```'",
+      "} >> \"$GITHUB_STEP_SUMMARY\""
+    ]
+  ],
+  "build": [
+    ["npm ci --ignore-scripts"],
+    ["npm rebuild esbuild unrs-resolver && node scripts/install-hooks.mjs"],
+    ["npm run build:production"],
+    ["npm run check:no-e2e-in-build"],
+    ["npm run check:no-capture-in-build"],
+    ["npm run check:no-feedback-in-build"],
+    ["npm run check:client-bundle"],
+    ["npm run build:webpack"],
+    ["npm run check:no-e2e-in-build"],
+    ["npm run check:no-capture-in-build"],
+    ["npm run check:no-feedback-in-build"],
+    ["npm run check:client-bundle"],
+    ["npm run build:production-feedback"],
+    ["npm run check:production-feedback-in-build"],
+    ["npm run check:no-capture-in-build"],
+    ["npm run check:no-e2e-in-build"],
+    ["npm run check:client-bundle"],
+    ["npm run build:production-feedback:webpack"],
+    ["npm run check:production-feedback-in-build"],
+    ["npm run check:no-capture-in-build"],
+    ["npm run check:no-e2e-in-build"],
+    ["npm run check:client-bundle"],
+    ["npm ci --prefix tools/vercel-cli --ignore-scripts"],
+    ["npm run build:preview-output"],
+    ["npm run check:preview-feedback-in-build -- .vercel/output .next"],
+    ["npm run check:no-e2e-in-build"]
+  ],
+  "e2e-build": [
+    ["npm ci --ignore-scripts"],
+    ["npm rebuild esbuild unrs-resolver && node scripts/install-hooks.mjs"],
+    ["npm run build:e2e"]
+  ],
+  "e2e": [
+    ["npm ci --ignore-scripts"],
+    ["npm rebuild esbuild unrs-resolver && node scripts/install-hooks.mjs"],
+    ["test -f .next/BUILD_ID"],
+    [
+      "echo \"version=$(npx playwright --version | awk '{print $2}')\" >> \"$GITHUB_OUTPUT\"",
+      "echo \"image=${ImageOS:?}\" >> \"$GITHUB_OUTPUT\""
+    ],
+    [
+      "test -f /etc/apt/apt-mirrors.txt",
+      "printf '%s\\tpriority:1\\n%s\\tpriority:2\\n' 'https://archive.ubuntu.com/ubuntu/' 'https://security.ubuntu.com/ubuntu/' | sudo tee /etc/apt/apt-mirrors.txt >/dev/null",
+      "grep -Ex 'https://archive\\.ubuntu\\.com/ubuntu/[[:space:]]+priority:1' /etc/apt/apt-mirrors.txt",
+      "grep -Ex 'https://security\\.ubuntu\\.com/ubuntu/[[:space:]]+priority:2' /etc/apt/apt-mirrors.txt"
+    ],
+    [
+      "for attempt in 1 2; do",
+      "  if timeout --kill-after=30s 5m npx playwright install-deps \"$BROWSER\"; then",
+      "    exit 0",
+      "  else",
+      "    status=$?",
+      "  fi",
+      "  if [[ \"$status\" -ne 124 || \"$attempt\" -eq 2 ]]; then",
+      "    exit \"$status\"",
+      "  fi",
+      "  echo \"Playwright dependency install timed out; repairing dpkg before the one retry\"",
+      "  timeout --kill-after=30s 2m sudo dpkg --configure -a",
+      "done"
+    ],
+    ["npx playwright install \"$BROWSER\""],
+    ["npm run test:e2e -- --project=\"$E2E_PROJECT\""]
+  ],
+  "ci": [
+    [
+      "result() { echo \"$NEEDS\" | jq -r --arg job \"$1\" '.[$job].result // \"missing\"'; }",
+      "for job in mode scan checks unit build e2e-build e2e bridge; do echo \"$job: $(result \"$job\")\"; done",
+      "echo \"mode: ${MODE:-unknown}\"",
+      "fail() { echo \"::error::$1\"; exit 1; }",
+      "if [ \"$GITHUB_EVENT_NAME\" = pull_request ] && [ \"$GITHUB_BASE_REF\" = main ] && [ \"$(result bridge)\" = success ]; then",
+      "  [ \"$(result scan)\" = success ] || fail \"the scan job did not succeed\"",
+      "  echo \"tree validated on develop\"",
+      "  exit 0",
+      "fi",
+      "case \"$GITHUB_EVENT_NAME\" in",
+      "  push) ;;",
+      "  pull_request) [ \"$GITHUB_BASE_REF\" = develop ] || fail \"A pull request into main passes only through a successful tree bridge.\" ;;",
+      "  *) fail \"unexpected event\" ;;",
+      "esac",
+      "[ \"$(result scan)\" = success ] || fail \"the scan job did not succeed\"",
+      "[ \"$(result mode)\" = success ] || fail \"the mode job did not succeed\"",
+      "[ \"$(result checks)\" = success ] || fail \"the checks job did not succeed\"",
+      "case \"$MODE\" in",
+      "  full)",
+      "    for job in unit build e2e-build e2e; do",
+      "      [ \"$(result \"$job\")\" = success ] || fail \"the $job job did not succeed\"",
+      "    done ;;",
+      "  quick) fail \"Cheap checks passed, but the full validation did not run on this draft.\" ;;",
+      "  *) fail \"unknown mode\" ;;",
+      "esac"
+    ]
+  ]
+}

@@ -2,6 +2,8 @@
 // Plain text scans, no YAML parser: every rule here is one that must hold line by line. Messages never print file
 // contents beyond a line number.
 
+import ciRunContract from "./ci-run-contract.json" with { type: "json" };
+
 /** Every `uses:` must name a full commit SHA (a tag or branch can be moved); local `./` actions are fine. */
 export function unpinnedActions(workflow: string): string[] {
   const problems: string[] = [];
@@ -831,12 +833,13 @@ export const PR_ACTIONS = [
 ] as const;
 
 /**
- * The only lines of a pull request job that may mention Vercel: the locked CLI's install and version, and the scan of the offline
- * Preview output (`npm run build:preview-output` names no Vercel). Every other form (bare, by path, `npx`) is refused.
+ * The only lines of a pull request job that may mention Vercel: the locked CLI's install, version and offline tests, and the scan of
+ * offline Preview output (`npm run build:preview-output` names no Vercel). Every other form (bare, by path, `npx`) is refused.
  */
 const PR_VERCEL_LINES: readonly string[] = [
   "npm ci --prefix tools/vercel-cli --ignore-scripts",
   "tools/vercel-cli/node_modules/.bin/vercel --version",
+  "node --test tools/vercel-cli/compatibility.test.mjs",
   "npm run check:preview-feedback-in-build -- .vercel/output .next",
 ];
 
@@ -911,6 +914,25 @@ export function checkCiWorkflow(workflow: string): string[] {
     .filter((match) => (match.index ?? 0) > jobsStart)
     .map((match) => match[1]);
   const body = (name: string) => ciJob(workflow, name);
+
+  // Reviewed commands form a closed vocabulary: do not try to recognize every shell spelling of a deploy or a masked
+  // failure. The dependency-free scan and checks both enforce this even when unit is omitted. Comments and blank lines
+  // are ignored; changing executable commands requires updating this reviewed fixture along with the workflow.
+  for (const [name, expected] of Object.entries(ciRunContract)) {
+    const job = body(name) ?? "";
+    const actual = [...job.matchAll(/^        run: (.*)\n/gm)].map((match) => {
+      if (match[1] !== "|") return [match[1].trimEnd()];
+      const block =
+        /^(?:(?:          .*|)\n)*/.exec(job.slice(match.index! + match[0].length))?.[0] ?? "";
+      return block
+        .split("\n")
+        .filter((line) => line.trim())
+        .map((line) => line.slice(10).trimEnd());
+    });
+    const runKeys = [...job.matchAll(/^[ \t]*(?:- )?["']?run["']?\s*:/gm)].length;
+    if (runKeys !== actual.length || JSON.stringify(actual) !== JSON.stringify(expected))
+      problems.push(`the ${name} run commands must be exactly as reviewed in ci-run-contract.json`);
+  }
 
   for (const name of CI_JOBS) if (!body(name)) problems.push(`the ${name} job is missing`);
   for (const name of jobs)
@@ -1049,12 +1071,25 @@ export function checkCiWorkflow(workflow: string): string[] {
     problems.push("the scan job must run in every mode and need nothing");
   for (const name of ["scan", "ci"]) {
     if (
-      /FRAMEBRIAR_PACKAGES_TOKEN|REVIEWED_PACKAGE_READ|NODE_AUTH_TOKEN|actions\/(?:cache|setup-node)|npm ci|environment:/i.test(
+      /FRAMEBRIAR_PACKAGES_TOKEN|REVIEWED_PACKAGE_READ|NODE_AUTH_TOKEN|actions\/cache|npm ci|environment:/i.test(
         body(name) ?? "",
       )
     )
       problems.push(`${name} must run without private installs, cache or environment access`);
   }
+  const scanNode = (stepLines(scan, "Node for dependency-free CI contract") ?? []).map((line) =>
+    line.replace(/\s+#.*$/, ""),
+  );
+  if (
+    scanNode.length !== 5 ||
+    scanNode[0] !== "- name: Node for dependency-free CI contract" ||
+    !/^uses: actions\/setup-node@[0-9a-f]{40}$/.test(scanNode[1]) ||
+    scanNode.slice(2).join("\n") !==
+      "with:\nnode-version-file: .nvmrc\npackage-manager-cache: false"
+  )
+    problems.push("scan must set up the supported Node version without package cache or installs");
+  if (/actions\/setup-node/.test(body("ci") ?? ""))
+    problems.push("ci must run without private installs, cache or environment access");
   if (!/gitleaks\/gitleaks-action@[0-9a-f]{40}/.test(scan))
     problems.push("secret scanning (gitleaks) must run inside the scan job");
   if (!/fetch-depth:\s*0/.test(scan))
@@ -1081,6 +1116,17 @@ export function checkCiWorkflow(workflow: string): string[] {
   for (const name of HEAVY_JOBS) {
     const job = body(name) ?? "";
     if (!jobNeeds(job).includes("mode")) problems.push(`the ${name} job must need the mode job`);
+    const expectedNeeds = name === "e2e" ? ["mode", "e2e-build"] : ["mode"];
+    if (jobNeeds(job).join() !== expectedNeeds.join())
+      problems.push(`the ${name} job must need exactly ${expectedNeeds.join(", ")}`);
+    for (const step of job.split(/^(?= {6}- )/m))
+      if (
+        /uses: actions\/checkout@/.test(step) &&
+        /^\s+["']?(?:ref|repository)["']?\s*:/m.test(step)
+      )
+        problems.push(
+          `the ${name} checkout must use this run's source without a ref or repository override`,
+        );
   }
   const requireStep = (name: string, needle: string, message: string) => {
     if (!(body(name) ?? "").includes(needle)) problems.push(message);
@@ -1173,6 +1219,13 @@ export function checkCiWorkflow(workflow: string): string[] {
       problems.push(`only the e2e-build job may upload the e2e build (found in ${name})`);
 
   const e2e = body("e2e") ?? "";
+  if (
+    !/^ {4}timeout-minutes: 45$/m.test(e2e) ||
+    !/^ {8}timeout-minutes: 30$/m.test(stepsOf(e2e, "E2E (${{ matrix.project }})")[0] ?? "")
+  )
+    problems.push(
+      "the e2e budget must allow 30 minutes of tests and 15 minutes of setup and reporting",
+    );
   if (!jobNeeds(e2e).includes("e2e-build"))
     problems.push("the e2e job must need the e2e-build job");
   const matrix = [...e2e.matchAll(/^ {10}- project:\s*(\S+)\s*\n {12}browser:\s*(\S+)\s*$/gm)].map(

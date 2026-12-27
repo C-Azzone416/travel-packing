@@ -19,7 +19,7 @@ reviewed credential-isolation design; otherwise it will fail closed because depe
 1. **Preview:** CI already passed on this exact push (the caller's `needs: ci`). **Production:** a single look, with no waiting
    (`scripts/require-ci.ts`): the latest `ci` **push run on `main`** for the typed commit must be complete and green, or the
    run stops. A pull request run for the same commit (a back-merge) does not count (#455).
-   The same check is available to anyone before a merge: `npm run ci:gate -- <pr number or full sha>`.
+   The merge helper also accepts pull request runs (unlike the production gate): `npm run ci:gate -- <pr number or full sha>`.
 2. `vercel pull` for the target, then the five build settings that decide which builder `vercel build` uses (framework, build command,
    output directory, root directory, install command; settings only, never the ids) are printed to the log. The repo's `vercel.json` names the framework (`nextjs`) and sets the install command to the empty string: the dedicated root install already populated `node_modules`, so the Vercel/Next compilation cannot run a second package install. The four write-only Vercel Secrets are then written into the pulled file from the selected GitHub environment (see [Deploy secrets](#deploy-secrets)). Then `scripts/check-deploy-env.ts` checks the
    file the build will use. It prints variable **names** only, and fails when:

@@ -38,4 +38,5 @@ After any change here, prove the lock with `npm ci --ignore-scripts`, `vercel --
 
 The lock must install with the npm shipped with the supported Node in `.nvmrc`. Generate from a clean directory with
 npm 11 so optional packages for other platforms remain locked; verify installation on the runner’s npm as well.
-The `checks` job in `ci.yml` runs `npm ci` and `vercel --version` on every pull request.
+The `checks` job in `ci.yml` runs the locked `npm ci`, `vercel --version`, and these six offline compatibility tests
+on pull requests into `develop` and protected pushes to `develop` or `main`.

@@ -122,6 +122,15 @@ jobs:
           tar -xzf "$archive" -C "$RUNNER_TEMP" actionlint
           "$RUNNER_TEMP/actionlint" -color
 
+      - name: Node for dependency-free CI contract
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .nvmrc
+          package-manager-cache: false
+
+      - name: CI contract without dependencies
+        run: node --experimental-strip-types scripts/check-ci-contract.ts
+
   checks:
     needs: scan
     if: (github.event_name == 'pull_request' && github.base_ref == 'develop') || (github.event_name == 'push' && (github.ref == 'refs/heads/develop' || github.ref == 'refs/heads/main') && github.ref_protected)
@@ -160,6 +169,7 @@ jobs:
         run: |
           npm ci --prefix tools/vercel-cli --ignore-scripts
           tools/vercel-cli/node_modules/.bin/vercel --version
+          node --test tools/vercel-cli/compatibility.test.mjs
 
       - name: Lint
         run: npm run lint
@@ -377,7 +387,8 @@ jobs:
     needs: [mode, e2e-build]
     if: ((github.event_name == 'pull_request' && github.base_ref == 'develop') || (github.event_name == 'push' && (github.ref == 'refs/heads/develop' || github.ref == 'refs/heads/main') && github.ref_protected)) && needs.mode.outputs.mode == 'full'
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    # Desktop tests took 25m19s in run 51971209302; allow setup/retry and artifact time separately.
+    timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
@@ -469,6 +480,7 @@ jobs:
 
       # E2E_PREBUILT makes Playwright start the downloaded build instead of building again (playwright.config.ts).
       - name: E2E (${{ matrix.project }})
+        timeout-minutes: 30
         env:
           E2E_PREBUILT: "1"
           E2E_PROJECT: ${{ matrix.project }}

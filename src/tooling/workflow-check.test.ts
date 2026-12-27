@@ -1690,6 +1690,7 @@ describe("checkCiWorkflow", () => {
         "npx vercel",
         "npx --yes vercel@latest --prod",
         "tools/vercel-cli/node_modules/.bin/vercel --version && vercel --prod",
+        "node --test tools/vercel-cli/compatibility.test.mjs && vercel --prod",
       ].map((command): [string, () => string, RegExp] => [
         `the command "${command}"`,
         () => inSteps(job, command),

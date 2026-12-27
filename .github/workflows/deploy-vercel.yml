@@ -95,7 +95,7 @@ jobs:
         run: npm rebuild esbuild unrs-resolver && node scripts/install-hooks.mjs
 
       # A preview deploy only exists after `ci` passed (the caller's `needs: ci`). A manual production run has no such
-      # guarantee, so it looks once, at this exact commit: a green, completed, latest `ci` run, or it stops. No waiting.
+      # guarantee, so it looks once, at this exact commit: a green, completed, latest `ci` push run on `main`, or it stops. No waiting.
       - name: Require green CI for this commit (production)
         if: github.event_name == 'workflow_dispatch'
         env:
