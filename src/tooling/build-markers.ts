@@ -69,7 +69,7 @@ export const FRAMEBRIAR_MARKERS: readonly BuildMarker[] = [
   {
     name: "the Framebriar per-account report queue SDK",
     text: "Local feedback storage is full",
-    source: "node_modules/@masra91/framebriar/adapters/browser/queue.mjs",
+    source: "vendor/framebriar/adapters/browser/queue.mjs",
   },
   {
     name: "the app's per-account outbox scope",
@@ -95,7 +95,7 @@ export const FRAMEBRIAR_MARKERS: readonly BuildMarker[] = [
   {
     name: "the Framebriar durable outbox SDK",
     text: "outbox-v2-",
-    source: "node_modules/@masra91/framebriar/adapters/browser/durable-feedback.mjs",
+    source: "vendor/framebriar/adapters/browser/durable-feedback.mjs",
   },
   {
     name: "the Framebriar server enrollment and report proxy",
@@ -105,24 +105,25 @@ export const FRAMEBRIAR_MARKERS: readonly BuildMarker[] = [
   {
     name: "the Framebriar local report SDK",
     text: "A reviewed PNG of at most 8 MiB is required",
-    source: "node_modules/@masra91/framebriar/adapters/browser/local-export.mjs",
+    source: "vendor/framebriar/adapters/browser/local-export.mjs",
   },
 ];
 
 // What no build with feedback in it may contain (#260): the SDK's browser-held enrollment. Since the enrollment moved to the server,
 // no refresh or access credential has a storage path in the browser, so these modules (the controller that redeems, refreshes and
 // stores one, and its IndexedDB store) must never reach a Preview, local or e2e bundle either. They are texts unique to those SDK
-// files, checked by `check:preview-feedback-in-build` next to the markers above.
+// files. The files are NOT part of the app's runtime SDK (vendor/framebriar): they live only as verbatim TEST fixtures
+// (vendor/framebriar-contract-fixtures) so the fake service can be checked against the real controller, checked by `check:preview-feedback-in-build` next to the markers above.
 export const FRAMEBRIAR_BROWSER_CREDENTIAL_MARKERS: readonly BuildMarker[] = [
   {
     name: "the SDK's browser access controller (redeems and refreshes a credential)",
     text: "Playtest access unavailable",
-    source: "node_modules/@masra91/framebriar/adapters/browser/playtest-access.mjs",
+    source: "vendor/framebriar-contract-fixtures/adapters/browser/playtest-access.mjs",
   },
   {
     name: "the SDK's browser enrollment store (keeps a credential in IndexedDB)",
     text: "Enrollment storage unavailable",
-    source: "node_modules/@masra91/framebriar/adapters/browser/enrollment-store.mjs",
+    source: "vendor/framebriar-contract-fixtures/adapters/browser/enrollment-store.mjs",
   },
 ];
 

@@ -1,4 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
+import { inDays } from "./helpers/dates";
 import { signInAsOwner } from "./helpers/auth";
 import { phoneHomeLayout } from "./helpers/device";
 import { allItemIds, expectPacking } from "./helpers/packing";
@@ -13,8 +14,6 @@ test.use({ baseURL: `http://localhost:${OPEN_METEO_PORT}` });
 
 const FAKE = `http://127.0.0.1:${FAKE_GEOCODER_PORT}`;
 const NICE_IDS = ["nice-top", "nice-bottom", "nice-shoes", "nice-makeup", "nice-undergarments"];
-const inDays = (count: number) =>
-  new Date(Date.now() + count * 86_400_000).toISOString().slice(0, 10);
 const weatherCard = (page: Page) => page.getByRole("checkbox", { name: /Weather suggestions/ });
 
 test.beforeEach(async () => {

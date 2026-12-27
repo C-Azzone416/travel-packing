@@ -45,6 +45,12 @@ export function normaliseName(name: string): string {
 export const duplicateKey = (name: string, category: string): string =>
   `${normaliseName(name)}\u0000${category}`;
 
+function addToGroup<T>(byKey: Map<string, T[]>, key: string, item: T): void {
+  const group = byKey.get(key);
+  if (group) group.push(item);
+  else byKey.set(key, [item]);
+}
+
 /**
  * Plan the items a new trip gets from `lists`, given the draft items the trip already has. Planned items carry
  * packed = 0 and fresh ids (`saved:<listId>:<itemId>`); a planned item is reported as a duplicate when another
@@ -71,24 +77,18 @@ export function applySavedLists(
   }
 
   const byKey = new Map<string, PlannedItem[]>();
-  const draftAsPlanned = (item: TripItem): PlannedItem => ({
-    ...item,
-    packed: item.packed,
-    listId: "",
-  });
   for (const item of draft) {
     const key = duplicateKey(item.name, item.category);
-    byKey.set(key, [...(byKey.get(key) ?? []), draftAsPlanned(item)]);
+    addToGroup(byKey, key, { ...item, packed: item.packed, listId: "" });
   }
+  // A list can also have an empty ID, so only the original draft establishes a draft match.
   const hasDraft = new Set(byKey.keys());
-  for (const item of planned) {
-    const key = duplicateKey(item.name, item.category);
-    byKey.set(key, [...(byKey.get(key) ?? []), item]);
-  }
+  for (const item of planned) addToGroup(byKey, duplicateKey(item.name, item.category), item);
 
   const duplicates: DuplicateGroup[] = [];
   for (const [key, items] of byKey) {
-    const plannedCount = items.filter((item) => item.listId !== "").length;
+    let plannedCount = 0;
+    for (const item of items) if (item.listId !== "") plannedCount++;
     if (plannedCount > 0 && (plannedCount > 1 || hasDraft.has(key)))
       duplicates.push({ key, items });
   }
@@ -127,22 +127,24 @@ export function tripItemsFromList(list: SavedList): TripItem[] {
  * decided those when the list was saved ("keep both" is allowed), so they never prompt again.
  */
 export function listCollisions(existing: readonly TripItem[], list: SavedList): DuplicateGroup[] {
-  const planned = tripItemsFromList(list).map((item) => ({ ...item, listId: list.id }));
-  const groups: DuplicateGroup[] = [];
-  const seen = new Set<string>();
-  for (const item of planned) {
+  const plannedByKey = new Map<string, TripItem[]>();
+  for (const item of tripItemsFromList(list))
+    addToGroup(plannedByKey, duplicateKey(item.name, item.category), item);
+  if (plannedByKey.size === 0) return [];
+
+  const matches = new Map<string, PlannedItem[]>();
+  existing.forEach((item) => {
     const key = duplicateKey(item.name, item.category);
-    if (seen.has(key)) continue;
-    seen.add(key);
-    const have = existing.filter((entry) => duplicateKey(entry.name, entry.category) === key);
-    if (have.length === 0) continue;
-    groups.push({
-      key,
-      items: [
-        ...have.map((entry) => ({ ...entry, listId: "" })),
-        ...planned.filter((entry) => duplicateKey(entry.name, entry.category) === key),
-      ],
-    });
+    if (plannedByKey.has(key)) addToGroup(matches, key, { ...item, listId: "" });
+  });
+
+  // List order determines the groups, but the trip's rows come first within each group.
+  const groups: DuplicateGroup[] = [];
+  for (const [key, planned] of plannedByKey) {
+    const items = matches.get(key);
+    if (!items) continue;
+    for (const item of planned) items.push({ ...item, listId: list.id });
+    groups.push({ key, items });
   }
   return groups;
 }

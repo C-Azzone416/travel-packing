@@ -5,6 +5,7 @@ import type { SampleLocation } from "@/domain/trip-stops";
 import {
   filterLabel,
   placeHash,
+  routeStickers,
   stampTripView,
   stickerLook,
   stampsView,
@@ -69,6 +70,24 @@ describe("the deterministic sticker rule", () => {
 
 describe("Stamps view", () => {
   const today = "2026-10-16";
+
+  it("filters an ongoing trip by its start year when it spans New Year", () => {
+    const ongoing = { start: "2025-12-30", end: "2026-01-02" };
+    expect(tripMatchesFilter(ongoing, "year", "2026-01-01")).toBe(false);
+    expect(tripMatchesFilter(ongoing, "rolling", "2026-01-01")).toBe(true);
+  });
+
+  it("selects route stickers by country and city, in stop order, skipping missing places", () => {
+    const first = trip("Portland", "US", "2026-07-01", "2026-07-03");
+    const second = trip("Portland", "AU", "2026-08-01", "2026-08-03");
+    const missing = trip("Porto", "PT", "2026-09-01", "2026-09-03");
+    first.stampLabels = ["P22", null];
+    const trips = [first, second];
+    const stops = [...first.stops, ...missing.stops, ...second.stops, ...first.stops];
+    const [australia, usa] = stampsView(trips, today, "all").stickers;
+    expect(routeStickers(trips, today, stops)).toEqual([usa, australia]);
+    expect(usa.code).toBe("P22");
+  });
 
   it("groups repeat places, keeps upcoming places dashed, and counts completed trips", () => {
     const first = trip("Portland", "US", "2026-04-01", "2026-04-03", {
@@ -217,7 +236,7 @@ describe("Stamps view", () => {
     expect(view.stickers.find((entry) => entry.place === "Portland")?.region).toBe("UNITED STATES");
     expect(view.totals.countries).toBe(1);
     expect(stampTripView(dayTrip, today).facts).toContain("drive · PDX · day trip");
-    expect(stampTripView(overnight, today).facts).toContain("1 night");
+    expect(stampTripView(overnight, today).facts).toMatch(/1 night$/);
     expect(stampTripView(noStops, today)).toMatchObject({
       code: "",
       stickerColour: null,
@@ -241,6 +260,7 @@ describe("Stamps view", () => {
       code: "LIS",
       region: "LISBON DISTRICT",
       monthYear: "Sep 2026",
+      accessibleName: "Lisbon, Sep 2026, inked, 1 trip",
       tripId: completed.id,
       upcoming: false,
     });
@@ -284,5 +304,65 @@ describe("the rolling window's boundaries (#446)", () => {
     expect(
       stampsView([onMarch1, febEnd], today, "rolling").pastTrips.map((entry) => entry.id),
     ).toEqual([onMarch1.id]);
+  });
+});
+
+describe("unknown dates in Stamps", () => {
+  const today = "2026-10-16";
+  const base = trip("Mystery", "PT", "2026-09-01", "2026-09-02");
+  it.each([
+    ["", ""],
+    ["bad", "2026-09-02"],
+    ["2026-09-01", ""],
+    ["2026-02-30", "2026-09-02"],
+    ["2026-11-01", "2026-09-01"],
+    ["zzzz", "bad"],
+  ])("treats %s / %s as unknown", (start, end) => {
+    const item = { ...base, start, end };
+    const before = JSON.stringify(item);
+    const view = stampsView([item], today, "all");
+    expect(view.stickers[0]).toMatchObject({
+      status: "unknown",
+      upcoming: false,
+      completedCount: 0,
+      monthYear: "Date not set",
+      accessibleName: "Mystery, Date not set",
+    });
+    expect(view.totals).toEqual({ trips: 0, places: 0, countries: 0, nights: 0 });
+    expect(view.inked).toBe(0);
+    expect(view.pastTrips).toEqual([]);
+    expect(tripMatchesFilter(item, "year", today)).toBe(false);
+    expect(tripMatchesFilter(item, "rolling", today)).toBe(false);
+    const card = stampTripView(item, today);
+    expect(card.monthYear).toBe("Date not set");
+    expect(card.facts).not.toMatch(/day trip|night/);
+    expect(card.eyebrow).not.toMatch(/Upcoming/);
+    expect(JSON.stringify(item)).toBe(before);
+  });
+  it("keeps boundaries and requires a valid today", () => {
+    const past = { ...base, end: "2026-10-15" };
+    const ongoing = { ...base, end: today };
+    const future = { ...base, start: "2026-11-01", end: "2026-11-01" };
+    expect(stampsView([past], today, "all").stickers[0].status).toBe("earned");
+    expect(stampsView([ongoing], today, "all").stickers[0].status).toBe("upcoming");
+    expect(stampsView([future], today, "all").stickers[0].status).toBe("upcoming");
+    expect(stampsView([past], "bad", "all").stickers[0].status).toBe("unknown");
+    expect(tripMatchesFilter(past, "rolling", "bad")).toBe(false);
+  });
+  it("prefers earned then upcoming representatives over unknown without counting it", () => {
+    const unknown = { ...base, id: "unknown", start: "", end: "" };
+    const upcoming = { ...base, id: "future", start: "2026-11-01", end: "2026-11-02" };
+    const earned = { ...base, id: "past" };
+    expect(stampsView([unknown, upcoming], today, "all").stickers[0]).toMatchObject({
+      tripId: "future",
+      completedCount: 0,
+    });
+    expect(stampsView([unknown, upcoming, earned], today, "all").stickers[0]).toMatchObject({
+      tripId: "past",
+      completedCount: 1,
+    });
+    expect(
+      stampsView([unknown, { ...unknown, id: "second" }], today, "all").stickers[0].tripId,
+    ).toBe("unknown");
   });
 });

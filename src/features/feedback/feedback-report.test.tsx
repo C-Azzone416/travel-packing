@@ -219,9 +219,13 @@ describe("the screenshot option", () => {
     await user.type(within(dialog).getByLabelText(COPY.notesLabel), "no picture");
     await user.click(within(dialog).getByRole("button", { name: "Send" }));
     await screen.findByText(COPY.saved);
-    const { report, media } = outbox.box.enqueue.mock.calls[0][0];
+    const { report, media, enrollmentRef, includeDiagnostics } =
+      outbox.box.enqueue.mock.calls[0][0];
     expect(report.media).toBeNull();
     expect(media).toBeNull();
+    // The report is saved under the enrollment reference of the account whose outbox this is, with no diagnostics added.
+    expect(enrollmentRef).toBe(`acct-${outbox.created[0].outboxKey}`);
+    expect(includeDiagnostics).toBe(false);
   });
 
   it("a ticked screenshot goes with the report as a PNG with its hash", async () => {

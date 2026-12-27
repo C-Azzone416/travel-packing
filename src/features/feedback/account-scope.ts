@@ -22,6 +22,18 @@ export function accountScope(outboxKey: string): string {
   return `${ACCOUNT_SCOPE_PREFIX}${outboxKey}`;
 }
 
+/**
+ * What the SDK's outbox asks of an enrollment: which one is current, and a token for it. The app holds no browser credential
+ * (the server holds it, #260), so the reference is the account's own queue scope and there is never a token to give.
+ */
+export function accountEnrollment(outboxKey: string) {
+  const enrollmentRef = accountScope(outboxKey);
+  return {
+    enrollmentState: async () => ({ active: true, enrollmentRef }),
+    getTokenFor: async (): Promise<string | undefined> => undefined,
+  };
+}
+
 export const accountDatabaseName = (outboxKey: string) =>
   `framebriar-v1-${accountScope(outboxKey)}`;
 

@@ -1,3 +1,4 @@
+// NOT USED by the deploy workflow since Production releases are staged (staged-production.ts). Kept, not wired in.
 // Proving that the public Production alias is the deployment THIS run just created, before anything is smoke-tested through it (#207).
 // A production deployment's generated *.vercel.app address is behind Vercel Authentication, so the smoke test goes to the public
 // alias instead; but a stale alias still answers 200 from the PREVIOUS release, so a healthy alias proves nothing on its own.

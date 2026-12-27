@@ -238,11 +238,17 @@ describe("the script", () => {
     });
   }
 
+  const RING = JSON.stringify({
+    current: "k1",
+    keys: { k1: Buffer.alloc(32, 7).toString("base64") },
+  });
+
   it.each(["preview", "production"] as const)(
     "injects for a %s run, prints names only, and writes the file readable by its owner alone",
     (target) => {
       const file = join(dir, `ok-${target}.env`);
       writeFileSync(file, PULLED.replace('VERCEL_ENV="preview"', `VERCEL_ENV="${target}"`));
+      // Neither needs a key ring.
       const result = run(file, { TARGET: target, ...SECRETS });
       expect(result.status).toBe(0);
       const expectedPrint = describeAllowlist(
@@ -251,7 +257,9 @@ describe("the script", () => {
       );
       expect(result.stdout).toBe(
         `${target} secrets: injected DATABASE_URL, DATABASE_URL_UNPOOLED, OWNER_EMAIL_ALLOWLIST, NEON_AUTH_COOKIE_SECRET (values not shown)\n` +
-          `${target} secrets: FRAMEBRIAR_CREDENTIAL_KEYS omitted (account feedback enrollment stays unavailable)\n` +
+          (target === "production"
+            ? `${target} secrets: FRAMEBRIAR_CREDENTIAL_KEYS left to the Vercel runtime (not read by this build)\n`
+            : `${target} secrets: FRAMEBRIAR_CREDENTIAL_KEYS omitted (account feedback enrollment stays unavailable)\n`) +
           `${target} secrets: allowlist ${expectedPrint.entries} entries (${expectedPrint.malformed} malformed), fingerprint ${expectedPrint.fingerprint}\n`,
       );
       expect(result.stdout).toMatch(
@@ -262,6 +270,47 @@ describe("the script", () => {
       expect(statSync(file).mode & 0o077).toBe(0);
     },
   );
+
+  it.each([
+    ["absent from the process and the file", undefined, ""],
+    ["handed in by the process", RING, ""],
+    ["a redacted Vercel entry", undefined, 'FRAMEBRIAR_CREDENTIAL_KEYS="[SENSITIVE]"\n'],
+    ["an empty entry", RING, 'FRAMEBRIAR_CREDENTIAL_KEYS=""\n'],
+  ])("keeps the key ring out of a Production build: %s", (name, value, entry) => {
+    const file = join(dir, `ring-${name.replace(/\W/g, "")}.env`);
+    writeFileSync(
+      file,
+      `${PULLED.replace('VERCEL_ENV="preview"', 'VERCEL_ENV="production"')}${entry}`,
+    );
+    const result = run(file, {
+      TARGET: "production",
+      ...SECRETS,
+      FRAMEBRIAR_CREDENTIAL_KEYS: value,
+    });
+    expect(result.status).toBe(0);
+    expect(readFileSync(file, "utf8")).not.toContain("FRAMEBRIAR_CREDENTIAL_KEYS");
+  });
+
+  it("stops a Production run whose pulled file holds a readable ring, without echoing it", () => {
+    const file = join(dir, "readable-ring.env");
+    writeFileSync(file, `${PULLED}FRAMEBRIAR_CREDENTIAL_KEYS="readable-canary-value"\n`);
+    const before = readFileSync(file, "utf8");
+    const result = run(file, { TARGET: "production", ...SECRETS });
+    expect(result.status).toBe(1);
+    expect(result.stderr).toBe(
+      "production secrets: FRAMEBRIAR_CREDENTIAL_KEYS is readable through vercel pull; store it in Vercel as Sensitive. Nothing was built.\n",
+    );
+    expect(`${result.stdout}${result.stderr}`).not.toContain("canary-value");
+    expect(readFileSync(file, "utf8")).toBe(before);
+  });
+
+  it("Preview still goes on without a key ring (retained, optional)", () => {
+    const file = join(dir, "preview-no-ring.env");
+    writeFileSync(file, PULLED);
+    const result = run(file, { TARGET: "preview", ...SECRETS });
+    expect(result.status).toBe(0);
+    expect(result.stdout).toContain("FRAMEBRIAR_CREDENTIAL_KEYS omitted");
+  });
 
   it.each([[undefined], [""], ["Preview"], ["prod"]])(
     "refuses when TARGET is %j and leaves the file alone",
@@ -296,7 +345,7 @@ describe("the script", () => {
   });
 });
 
-describe("applyFramebriarKeys (the optional, Preview-only key ring, #259)", () => {
+describe("applyFramebriarKeys (the key ring: optional for Preview, runtime-only for Production, #259)", () => {
   const RING = JSON.stringify({
     current: "k1",
     keys: { k1: Buffer.alloc(32, 7).toString("base64") },
@@ -304,11 +353,7 @@ describe("applyFramebriarKeys (the optional, Preview-only key ring, #259)", () =
   const withMarker = `${PULLED}${FRAMEBRIAR_KEYS_SECRET}="${REDACTION_MARKER}"\n`;
 
   it("writes a valid ring to a Preview file, and the build's reader sees exactly it", () => {
-    const { text, state } = applyFramebriarKeys(
-      PULLED,
-      { [FRAMEBRIAR_KEYS_SECRET]: RING },
-      "preview",
-    );
+    const { text, state } = applyFramebriarKeys(PULLED, { [FRAMEBRIAR_KEYS_SECRET]: RING });
     expect(state).toBe("injected");
     expect(dotenv4Parse(text)[FRAMEBRIAR_KEYS_SECRET]).toBe(RING);
     // Everything else is untouched.
@@ -320,11 +365,7 @@ describe("applyFramebriarKeys (the optional, Preview-only key ring, #259)", () =
     ["empty", ""],
     ["blank", "   "],
   ])("when it is %s the file carries none (and the deploy goes on)", (_name, value) => {
-    const { text, state } = applyFramebriarKeys(
-      withMarker,
-      { [FRAMEBRIAR_KEYS_SECRET]: value },
-      "preview",
-    );
+    const { text, state } = applyFramebriarKeys(withMarker, { [FRAMEBRIAR_KEYS_SECRET]: value });
     expect(state).toBe("omitted");
     expect(text).not.toContain(FRAMEBRIAR_KEYS_SECRET);
     expect(text).not.toContain("[SENSITIVE]".repeat(2));
@@ -339,29 +380,20 @@ describe("applyFramebriarKeys (the optional, Preview-only key ring, #259)", () =
       JSON.stringify({ current: "k1", keys: { k1: "a\\nb" } }),
     ],
   ])("drops %s instead of failing the deploy", (_name, value) => {
-    const { text, state } = applyFramebriarKeys(
-      withMarker,
-      { [FRAMEBRIAR_KEYS_SECRET]: value },
-      "preview",
-    );
+    const { text, state } = applyFramebriarKeys(withMarker, { [FRAMEBRIAR_KEYS_SECRET]: value });
     expect(state).toBe("invalid");
     expect(text).not.toContain(FRAMEBRIAR_KEYS_SECRET);
   });
 
-  it("never writes it for Production, even when the variable is set", () => {
-    const { text, state } = applyFramebriarKeys(
-      withMarker,
-      { [FRAMEBRIAR_KEYS_SECRET]: RING },
-      "production",
-    );
-    expect(state).toBe("omitted");
-    expect(text).not.toContain(FRAMEBRIAR_KEYS_SECRET);
-    expect(text).not.toContain("k1");
+  it("writes a valid ring for Production too (its build carries feedback)", () => {
+    const { text, state } = applyFramebriarKeys(withMarker, { [FRAMEBRIAR_KEYS_SECRET]: RING });
+    expect(state).toBe("injected");
+    expect(dotenv4Parse(text)[FRAMEBRIAR_KEYS_SECRET]).toBe(RING);
   });
 
   it("replaces an existing assignment rather than duplicating it, and keeps CRLF files CRLF", () => {
     const crlf = withMarker.replace(/\n/g, "\r\n");
-    const { text } = applyFramebriarKeys(crlf, { [FRAMEBRIAR_KEYS_SECRET]: RING }, "preview");
+    const { text } = applyFramebriarKeys(crlf, { [FRAMEBRIAR_KEYS_SECRET]: RING });
     expect(text.match(new RegExp(`${FRAMEBRIAR_KEYS_SECRET}=`, "g"))).toHaveLength(1);
     expect(text).toContain("\r\n");
     expect(text.replace(/\r\n/g, "")).not.toMatch(/\n/);

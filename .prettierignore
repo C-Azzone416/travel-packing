@@ -1,4 +1,6 @@
 reference/
+# Verbatim third-party MIT source (see vendor/*/PROVENANCE.json): never reformatted
+vendor/
 .next/
 .vercel/
 coverage/
@@ -19,5 +21,8 @@ results.sarif
 /.mcp.json
 /CLAUDE.md
 /AGENTS.md
+/.claude/
 /.codex/
 /.agents/
+/.clubhouse/
+/.clubhouse-*

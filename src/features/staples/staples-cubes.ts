@@ -7,13 +7,19 @@ import {
   supportsSmartQuantity,
   type CalcConfig,
 } from "@/domain/calc";
-import { CUBES, CUBE_LABELS, canCarryLaundryFlag, itemCube, type Cube } from "@/domain/cubes";
+import {
+  CUBES,
+  CUBE_LABELS,
+  canCarryLaundryFlag,
+  cubeForItem,
+  itemCube,
+  type Cube,
+} from "@/domain/cubes";
 import { canonicalItemId } from "@/domain/item-identity";
 import { nightsText } from "@/domain/trip-route";
 import { TOILETRY_GROUP_ID } from "@/domain/toiletry-bag";
 import type { Staple } from "@/domain/trip";
 import { DEFAULT_TRIP_CONFIG } from "@/features/trips/draft";
-import { cubeForItem } from "@/domain/cubes";
 
 /** The cubes a Staple can live in, in the order the screen shows them. The weather cube is filled by the forecast. */
 export const STAPLE_CUBES: readonly Cube[] = CUBES.filter((cube) => cube !== "weather");
@@ -100,11 +106,9 @@ export interface CubeSection {
 
 /** One section per Staples cube, always in cube order, each with its staples in stored order. */
 export function groupByCube(staples: readonly Staple[]): CubeSection[] {
-  return STAPLE_CUBES.map((cube) => ({
-    cube,
-    label: CUBE_LABELS[cube],
-    staples: staples.filter((staple) => stapleCube(staple) === cube),
-  }));
+  const groups = new Map<Cube, Staple[]>(STAPLE_CUBES.map((cube) => [cube, []]));
+  staples.forEach((staple) => groups.get(stapleCube(staple))?.push(staple));
+  return Array.from(groups, ([cube, rows]) => ({ cube, label: CUBE_LABELS[cube], staples: rows }));
 }
 
 export interface PreviewRow {
@@ -124,13 +128,15 @@ export interface PreviewSummary {
   perCube: { cube: Cube; label: string; items: number }[];
 }
 
-/**
- * The calculator's config for a trip of `nights` nights: a new trip's own defaults (return outfit and a spare on), so the
- * preview shows what a real trip would START with. The slider sets the length and the switch sets laundry.
- */
-function previewConfig(nights: number, laundry: boolean): CalcConfig {
-  const end = new Date(Date.UTC(2026, 0, 1 + nights)).toISOString().slice(0, 10);
-  return { ...DEFAULT_TRIP_CONFIG, start: "2026-01-01", end, laundry };
+/** Reuse one calculator result and quantity context for each laundry setting. */
+function previewQuantity(config: CalcConfig) {
+  const computed = calculateSuggestions(config);
+  const context = stapleContext(config, computed);
+  return (staple: Staple): number => {
+    if (staple.cadence !== "smart") return stapleQuantity(staple, context);
+    const identity = canonicalItemId(staple.id);
+    return computed.items.find((item) => canonicalItemId(item.id) === identity)?.qty ?? 0;
+  };
 }
 
 /**
@@ -142,33 +148,31 @@ export function previewStaples(
   nights: number,
   laundry: boolean,
 ): PreviewSummary {
-  const plainConfig = previewConfig(nights, false);
-  const laundryConfig = previewConfig(nights, true);
-  const plainDays = calculateSuggestions(plainConfig);
-  const laundryDays = calculateSuggestions(laundryConfig);
-  const quantityFor = (staple: Staple, on: boolean): number => {
-    const config = on ? laundryConfig : plainConfig;
-    const computed = on ? laundryDays : plainDays;
-    if (staple.cadence === "smart") {
-      const identity = canonicalItemId(staple.id);
-      return computed.items.find((item) => canonicalItemId(item.id) === identity)?.qty ?? 0;
-    }
-    return stapleQuantity(staple, stapleContext(config, computed));
-  };
-  const rows = staples.map((staple) => ({
-    staple,
-    plain: quantityFor(staple, false),
-    qty: quantityFor(staple, laundry),
-  }));
-  const sum = (values: number[]) => values.reduce((a, b) => a + b, 0);
+  const end = new Date(Date.UTC(2026, 0, 1 + nights)).toISOString().slice(0, 10);
+  const config = { ...DEFAULT_TRIP_CONFIG, start: "2026-01-01", end };
+  const withoutLaundry = previewQuantity({ ...config, laundry: false });
+  const withLaundry = previewQuantity({ ...config, laundry: true });
+  let plainTotal = 0;
+  let laundryTotal = 0;
+  const totals = new Map<Cube, number>();
+  const rows = staples.map((staple) => {
+    const plain = withoutLaundry(staple);
+    const washed = withLaundry(staple);
+    const qty = laundry ? washed : plain;
+    plainTotal += plain;
+    laundryTotal += washed;
+    const cube = stapleCube(staple);
+    totals.set(cube, (totals.get(cube) ?? 0) + qty);
+    return { staple, plain, qty };
+  });
   return {
     rows,
-    total: sum(rows.map((row) => row.qty)),
-    saves: sum(rows.map((row) => row.plain)) - sum(staples.map((s) => quantityFor(s, true))),
+    total: laundry ? laundryTotal : plainTotal,
+    saves: plainTotal - laundryTotal,
     perCube: STAPLE_CUBES.map((cube) => ({
       cube,
       label: CUBE_LABELS[cube],
-      items: sum(rows.filter((row) => stapleCube(row.staple) === cube).map((row) => row.qty)),
+      items: totals.get(cube) ?? 0,
     })),
   };
 }

@@ -8,12 +8,19 @@ const config = [
   {
     ignores: [
       "reference/**",
+      "vendor/**",
       ".next/**",
       ".vercel/**",
       "coverage/**",
       "playwright-report/**",
       "test-results/**",
       "next-env.d.ts",
+      // Agent-harness dirs (untracked, written by Claude/Codex/Clubhouse; agent worktrees hold full repo copies).
+      ".claude/**",
+      ".codex/**",
+      ".agents/**",
+      ".clubhouse/**",
+      ".clubhouse-*/**",
     ],
   },
   // All app logging goes through a closed-event logger or src/server/redact.ts (#22): no raw console calls, so a stray

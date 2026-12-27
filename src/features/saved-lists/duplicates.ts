@@ -33,11 +33,15 @@ export function groupDuplicates(rows: readonly DuplicateRow[]): DuplicateGroupIn
   const byKey = new Map<string, DuplicateRow[]>();
   for (const row of rows) {
     const key = duplicateKey(row.name, row.category);
-    byKey.set(key, [...(byKey.get(key) ?? []), row]);
+    const group = byKey.get(key);
+    if (group) group.push(row);
+    else byKey.set(key, [row]);
   }
-  return [...byKey]
-    .filter(([, members]) => members.length >= 2)
-    .map(([key, members]) => ({ key, rows: members }));
+  const groups: DuplicateGroupInput[] = [];
+  for (const [key, members] of byKey) {
+    if (members.length >= 2) groups.push({ key, rows: members });
+  }
+  return groups;
 }
 
 /** Whether a choice is a valid answer for the group: a row that is in it, or "all". */

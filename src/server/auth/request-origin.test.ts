@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { PREVIEW_ORIGIN, previewHost, resetPasswordUrl } from "./request-origin";
+import { PREVIEW_ORIGIN, PRODUCTION_ORIGIN, previewHost, resetPasswordUrl } from "./request-origin";
 
 const headers = (entries: Record<string, string>) => ({
   get: (name: string) => entries[name.toLowerCase()] ?? null,
@@ -97,5 +97,16 @@ describe("previewHost", () => {
     expect(previewHost({ VERCEL_ENV: "preview" })).toBe("travel-packing-preview.vercel.app");
     expect(previewHost({ VERCEL_ENV: "production" })).toBeNull();
     expect(previewHost({})).toBeNull();
+  });
+});
+
+describe("PRODUCTION_ORIGIN", () => {
+  it("is the bare https origin of the workflow's PRODUCTION_ALIAS", () => {
+    const workflow = readFileSync(
+      join(process.cwd(), ".github", "workflows", "deploy-vercel.yml"),
+      "utf8",
+    );
+    const alias = /^ {2}PRODUCTION_ALIAS: (\S+)/m.exec(workflow)?.[1];
+    expect(`https://${alias}`).toBe(PRODUCTION_ORIGIN);
   });
 });

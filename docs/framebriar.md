@@ -1,11 +1,10 @@
 # Framebriar: package access and the fake service (#127, #130)
 
 The stable Preview and exact local development origin can send feedback to the shared Framebriar service through its browser
-SDK, `@masra91/framebriar`. Production contains no feedback UI or browser SDK. The SDK is private, and this repository
-consumes Mason's maintained `0.4.1` GitHub Package directly. It does not copy the package archive, Framebriar service, owner
-admin tooling, infrastructure, credentials, invitations or backend configuration into the repository. We consume the SDK and
-never change the service here. The contract remains the private source repository's `docs/general-feedback-v2.md` and
-`docs/distribution.md`.
+SDK, `@masra91/framebriar`. A Production deploy through the reviewed workflow carries it as notes only (live once the owner promotes it: [deploy.md](deploy.md)). The SDK source is MIT-licensed and is vendored
+verbatim from one pinned commit of its source repository (below). It does not copy the Framebriar service, owner admin tooling,
+infrastructure, credentials, invitations or backend configuration into the repository. We consume the SDK and never change the
+service here. The contract remains the source repository's `docs/general-feedback-v2.md` and `docs/distribution.md`.
 
 Nothing in this repository holds a token, an invitation or an endpoint credential. Every value below is a placeholder. What
 is captured, owner setup and the local delivery check are in [feedback.md](feedback.md).
@@ -13,38 +12,56 @@ is captured, owner setup and the local delivery check are in [feedback.md](feedb
 Account-scoped enrollment held on the server (one invitation per account, not per browser) is described in
 [framebriar-enrollment.md](framebriar-enrollment.md).
 
-## Installing the package
+## The vendored SDK source
 
-`package.json` pins `@masra91/framebriar` to exact version `0.4.1`; `package-lock.json` pins the private GitHub Package URL and
-npm SHA-512 integrity. The committed `.npmrc` contains only the `@masra91` registry route and `${NODE_AUTH_TOKEN}` placeholder.
-It contains no credential. CI supplies a read-only package credential only to `npm ci --ignore-scripts`; the allowlisted,
-pinned `esbuild` and `unrs-resolver` lifecycle scripts and the Vercel/Next build run afterward without it. Fork pull requests get no credential and fail closed at install.
+Source: <https://github.com/masra91/framebriar> at commit `47e2f8e222804dc1d4c2d4d9b19cb1cdafde1cc4` (`main`). Its root `LICENSE`
+and `packages/sdk/LICENSE` are the identical MIT licence, "Copyright (c) 2026 Mason Allen"; no per-file header, `NOTICE` or
+third-party file exists there, and none of the files below imports anything outside itself. The licence travels with every copy
+(`vendor/*/LICENSE`) and is served with the app as `/third-party/framebriar-LICENSE.txt`. The published npm packages (`0.4.1`,
+`0.10.0`) carry `UNLICENSED` and are **not** used: the files were read from the pinned git commit only.
 
-The package has no runtime npm dependencies. Published `0.4.1` identifies private source repository `masra91/framebriar` and
-source tag `v0.4.1`; the package manifest retains `license: UNLICENSED`. Private-package access is not a credential for the
-Framebriar service and does not change the package's stated terms.
+| Tree                                                     | Files                                                                                                              | Why                                                                                                                                                                                                                                                                                                                                                                  |
+| -------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `vendor/framebriar` (**runtime**, 7)                     | `src/protocol.mjs`, `adapters/browser/{durable-feedback,local-export,migration,queue,storage,submit-feedback}.mjs` | What the app imports (`@masra91/framebriar/protocol` and `/browser/*`, mapped by `tsconfig` paths, Vitest and Next).                                                                                                                                                                                                                                                 |
+| `vendor/framebriar-contract-fixtures` (**test only**, 6) | `adapters/browser/{playtest-access,enrollment-store,feedback-runtime,migration,storage}.mjs`, `src/protocol.mjs`   | The real browser access controller, checked against the fake service in `src/test/fake-framebriar.test.ts`. Needs `feedback-runtime`, `storage`, `migration`, `protocol` because the verbatim files import them. Never aliased, never imported by app code, and its credential texts are build markers that must be absent from every Preview and Production bundle. |
 
-Update the exact version deliberately and in its own change after reading the private package changelog. Use an authorized
-package-reader route, verify the published version and lockfile integrity, and review the matching private source tag. Never copy
-the package archive, Framebriar backend, admin or infrastructure sources, and never add credentials, invitations, tokens or
-backend configuration to this repository.
+Each tree has a `PROVENANCE.json` (git blob id, byte count, SHA-256 of every file); `src/tooling/framebriar-graph.test.ts` fails if
+a file differs, an extra file appears, an import leaves the tree, a credential module reaches the runtime tree, or app code imports the
+fixtures. The runtime closure contains no browser credential controller, no telemetry, no replay and no cloud or token code.
+
+**Updating:** read the new files from a pinned commit of the source repository (never a published package), replace them verbatim, update
+`PROVENANCE.json`, and review the SDK's changelog for the durable outbox contract (`enrollment`, `enrollmentRef`, held reports).
+
+**How the app uses the durable outbox.** Current SDK reports are bound to an enrollment reference and others are held, never sent and
+never removed. The app has no browser credential, so `accountEnrollment(outboxKey)` (`account-scope.ts`) answers with the account's own
+queue scope as the reference and no token (`getTokenFor` is always `undefined`); the app's custom `send` posts to its own
+authenticated route. Reports saved before the binding existed adopt only the reference of the account database they sit in. Limit: the
+reference is the app account's (owner and generation), not the Framebriar enrollment's, so reports stay queued and go out under the
+account's next enrollment after a disconnect (the behaviour this app has always documented); holding them across a change of Framebriar
+identity would need a server field the status route does not expose. `src/features/feedback/outbox-sdk.test.ts` runs the real vendored
+outbox over an in-memory IndexedDB to prove retention, account isolation, held reports, no token and no network.
 
 The shared Framebriar backend still owns its Azure Blob storage and the SDK continues to use the existing endpoint/protocol.
 This repository neither provisions nor configures Blob storage; runtime service access remains a separate operational setup.
 
 ## Preview build and exact-origin boundary
 
-The real feature modules are compiled into Preview, `next dev` and the synthetic e2e build. `next.config.ts` replaces every
-app entry point (`FeedbackAccess`, `FeedbackReportHost`, `FeedbackNotice`, `FeedbackSettings`) with one inert module in Production
-and ordinary non-development builds, for both Turbopack and webpack. `npm run check:no-feedback-in-build` proves the UI plus
-the access, outbox and local-report SDK chunks are absent after both production builds;
-`npm run check:preview-feedback-in-build` proves they are present after either Preview build.
+The real feature modules are compiled into Preview, `next dev`, the synthetic e2e build and a **flagged Production build**
+(`VERCEL_ENV=production` with `FEEDBACK_PRODUCTION_BUILD=1` in the build process). Only the deploy workflow's build line (and the
+matching CI and `verify` builds) sets the flag; `check-deploy-env` refuses it as a deployment setting. `next.config.ts` replaces
+every app entry point and the server routes with inert modules in unflagged Production and ordinary non-development builds, for
+both Turbopack and webpack. `npm run check:no-feedback-in-build` proves absence after the unflagged builds;
+`npm run check:preview-feedback-in-build` and `npm run check:production-feedback-in-build` prove presence after the Preview and
+flagged Production builds, with no browser credential code.
+
+A flagged bundle has a runtime boundary too: it is dark unless the server runtime is Production, and it starts only on exactly
+`https://packed-smart.vercel.app`. Production's CSP does not allow the Framebriar origin: the browser sends to the app's own
+route and the server calls the service.
 
 Preview and development have a second, runtime boundary: the provider starts only when `window.location.origin` is exactly
 `https://travel-packing-preview.vercel.app` in a Preview build or `http://localhost:8080` in development. Start local work
 with `npm run dev -- --hostname localhost --port 8080`. A different host, scheme or port—including arbitrary Vercel Preview
-deployment URLs—shows no feedback UI and starts no access controller, IndexedDB outbox or network work. Production's
-compile-time replacement is the stronger boundary and its CSP does not allow the Framebriar origin. The stable Preview's CSP
+deployment URLs—shows no feedback UI and starts no access controller, IndexedDB outbox or network work. The stable Preview's CSP
 allows only the pinned service endpoint; Azure CORS independently allows only approved app origins.
 
 The e2e build is the sole exception to the port check. It contains the real SDK and talks, through the app's own server, to a
@@ -59,7 +76,8 @@ Within Preview/local/e2e builds, **screenshot capture** has its own build-time c
 | Build                                           | Framebriar UI/SDK | Capture code   |
 | ----------------------------------------------- | ----------------- | -------------- |
 | Stable Preview, exact local development, e2e    | Yes               | Yes by default |
-| Production                                      | **No**            | **No**         |
+| Unflagged Production                            | **No**            | **No**         |
+| Flagged Production (reviewed deploy)            | Yes (notes only)  | **No**         |
 | Preview/local/e2e with `FEEDBACK_SCREENSHOTS=0` | Yes               | No             |
 
 When off, `next.config.ts` resolves `@/features/feedback/screenshot-capture` to `screenshot-capture.disabled.ts` (the same
@@ -105,7 +123,7 @@ the outbox: no picture (unticked: nothing is composited), the reviewed Blob unto
 strokes (two rings under the ink, so they show on light and dark pictures) onto the natural-size image and exports a PNG. A result that is
 larger than 4,000,000 bytes (`screenshot-limit.ts`; exactly 4,000,000 is accepted, 4,000,001 is not) is refused with a recoverable message; it is never shrunk, cropped, sent
 without its marks or replaced. The feature is Preview-only like the rest of the feedback UI (the editor has a build marker, so the
-Production absence check covers it and the Preview positive check requires it).
+unflagged Production absence check covers it and the positive checks require it).
 
 What a report may contain (`capture-policy.ts`): the person's notes, an optional screenshot, and approved codes and numbers only: the
 screen code (`trips`, `new-trip`, `trip`, `review`, `staples`, `other`; never the path), a viewport class, the input kind, the app
@@ -128,7 +146,7 @@ uses a screen tall enough for the whole page.
 
 Screenshots follow the build switch above: ticked by default where the Preview/local/e2e build has them (the capture is taken before
 the sheet opens so the sheet is not in it). The capture uses `html-to-image` (MIT), imported only by the capture module, so it
-is absent from Production bundles.
+is absent from unflagged Production bundles.
 
 ## The fake Framebriar service (tests only)
 
@@ -167,3 +185,34 @@ URL is refused), and lifts the per-account redemption limit, because the run con
 `E2E_PORT + 300`. `next.config.ts` resolves the module to `e2e-upstream.disabled.ts` (which returns nothing) in every other build,
 and `npm run check:no-e2e-in-build` fails a build that contains its marker `e2e-framebriar-upstream`. The browser needs no routing
 any more, so `routeFramebriar` is not used by the feedback specs.
+
+## Production: owner setup and receipt
+
+No package credential is needed anywhere: the SDK is vendored source. The one new secret is the Production
+`FRAMEBRIAR_CREDENTIAL_KEYS` ring in Vercel Production ([framebriar-enrollment.md](framebriar-enrollment.md)). The deploy does
+not check it, so nothing before the receipt below shows that the running app has a valid ring.
+
+After the owner promotes a staged release ([deploy.md](deploy.md), "Staged Production release"), the signed-in owner (with the Framebriar owner for the game side) connects with a temporary invitation
+in Settings, sends one synthetic notes-only report from `https://packed-smart.vercel.app`, confirms "Received. Thank you." and that
+it arrived for `travel-packing`, then disconnects in Settings. Until that receipt exists, Production feedback is not shown to work.
+There is no anonymous route smoke test: the auth proxy answers `/api` with its own 401 before the feedback route is reached.
+
+**Rollback:** an older, feedback-free build hides Settings' Disconnect while the account's enrollment row, or a pending redemption
+row, remains. Revoking at the service stops the access but removes neither row, and either row still counts as a hold on account
+closure. Keep the rows and the **original** key ring:
+
+- With the ring missing, Disconnect of an active enrollment fails and keeps the row.
+- With a different ring that cannot open the row, Disconnect erases the row **without** revoking the access at the service.
+- A pending redemption past its retry window is erased, with a warning that the access could not be revoked.
+
+The dark build's sign-out and closure cleanup do nothing for feedback, so unsent notes already stored in that browser
+(IndexedDB) stay there, unseen, until a build with feedback returns or the person clears the site's data.
+
+- **Planned rollback:** first use Disconnect in Settings and confirm that it succeeded. It does not always erase at once: a pending
+  redemption can refuse it for up to 15 minutes, and it can fail while the service is unreachable. Send or delete unsent reports
+  first.
+- **Emergency rollback:** Disconnect is unavailable until a build with feedback and its cleanup is restored. Then use that
+  Disconnect (with the service owner for anything it reports as not revoked). Do not delete rows in the database by hand, and do
+  not treat a service-side revocation as cleanup.
+
+Account closure cannot currently be enabled in Production (`check-deploy-env` refuses it); nothing here permits it.

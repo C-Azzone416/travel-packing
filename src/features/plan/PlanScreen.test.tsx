@@ -1,7 +1,8 @@
 // @vitest-environment jsdom
 import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { lazy } from "react";
+import { beforeEach, describe, expect, it, onTestFinished, vi, type Mock } from "vitest";
 import { SYNTHETIC_STAPLES } from "@/domain/calc";
 import { LOCATIONS } from "@/domain/locations";
 import type { Staple } from "@/domain/trip";
@@ -11,6 +12,7 @@ import { sampleLifecycleState } from "@/features/trips/fixtures";
 import { TripsSourceProvider } from "@/features/trips/TripsSourceProvider";
 import { createMemoryTripsSource, type TripsSource } from "@/features/trips/trips-source";
 import { renderInApp } from "@/test/providers";
+import type { RenderMap } from "./PlanPreview";
 import { PlanScreen, type PlanScreenProps } from "./PlanScreen";
 
 const nav = vi.hoisted(() => ({ push: vi.fn() }));
@@ -65,10 +67,23 @@ function derive(base: ReturnType<typeof memory>, extra: Partial<TripsSource>): T
   };
 }
 
-const renderMap = vi.fn(async (...args: unknown[]) => {
-  void args;
-  return <div data-testid="map" />;
-});
+const drawMap: RenderMap = async () => <div data-testid="map" />;
+
+function renderPlan(source: TripsSource, props: Partial<PlanScreenProps> = {}) {
+  renderInApp(
+    <TripsSourceProvider source={source}>
+      <PlanScreen getToday={() => TODAY} renderMap={drawMap} {...props} />
+    </TripsSourceProvider>,
+  );
+}
+
+async function openPlan(source: TripsSource, props?: Partial<PlanScreenProps>) {
+  const user = userEvent.setup();
+  renderPlan(source, props);
+  await screen.findByRole("heading", { name: "Plan a trip", level: 1 });
+  await waitFor(() => expect(screen.queryByLabelText("Loading")).toBeNull());
+  return user;
+}
 
 async function setup(
   props: Partial<PlanScreenProps> = {},
@@ -80,17 +95,9 @@ async function setup(
 ) {
   viewport(options.laptop ?? true);
   nav.push.mockClear();
-  renderMap.mockClear();
   const base = memory(options.memory);
   const source = options.source ? options.source(base) : base;
-  const user = userEvent.setup();
-  renderInApp(
-    <TripsSourceProvider source={source}>
-      <PlanScreen getToday={() => TODAY} renderMap={renderMap} {...props} />
-    </TripsSourceProvider>,
-  );
-  await screen.findByRole("heading", { name: "Plan a trip", level: 1 });
-  await waitFor(() => expect(screen.queryByLabelText("Loading")).toBeNull());
+  const user = await openPlan(source, props);
   return { user, base, source };
 }
 
@@ -492,14 +499,7 @@ describe("Copy a past trip", () => {
       { trips: [], deletedTrips: [], draft: null },
       { now: () => 1, newId: () => "x", today: () => TODAY, staples: STAPLES },
     );
-    const user = userEvent.setup();
-    renderInApp(
-      <TripsSourceProvider source={empty}>
-        <PlanScreen getToday={() => TODAY} renderMap={renderMap} />
-      </TripsSourceProvider>,
-    );
-    await screen.findByRole("heading", { name: "Plan a trip", level: 1 });
-    await waitFor(() => expect(screen.queryByLabelText("Loading")).toBeNull());
+    const user = await openPlan(empty);
     await toStartingList(user);
     expect(screen.queryByRole("checkbox", { name: /Copy a past trip/ })).toBeNull();
   });
@@ -511,11 +511,7 @@ describe("?copy=<trip id>", () => {
   it("says so when the trip is gone", async () => {
     viewport(true);
     const base = memory();
-    renderInApp(
-      <TripsSourceProvider source={base}>
-        <PlanScreen copyId="nope" getToday={() => TODAY} renderMap={renderMap} />
-      </TripsSourceProvider>,
-    );
+    renderPlan(base, { copyId: "nope" });
     expect(await screen.findByRole("heading", { name: "That trip isn’t available" })).toBeTruthy();
     expect(screen.getByRole("link", { name: "Back to trips" }).getAttribute("href")).toBe("/");
   });
@@ -562,15 +558,8 @@ describe("?copy=<trip id>", () => {
       },
       { now: () => 1, newId: () => "x", today: () => TODAY, staples: STAPLES },
     );
-    const user = userEvent.setup();
     viewport(true);
-    renderInApp(
-      <TripsSourceProvider source={multi}>
-        <PlanScreen copyId="lisbon" getToday={() => TODAY} renderMap={renderMap} />
-      </TripsSourceProvider>,
-    );
-    await screen.findByRole("heading", { name: "Plan a trip", level: 1 });
-    await waitFor(() => expect(screen.queryByLabelText("Loading")).toBeNull());
+    const user = await openPlan(multi, { copyId: "lisbon" });
     expect(screen.getAllByText("Lisbon").length).toBeGreaterThan(0);
     await user.click(next());
     expect(describedBy(next())).toBe("Choose a new start date for the copy.");
@@ -907,8 +896,9 @@ describe("the map", () => {
       latitude,
       longitude,
     });
+    const renderMap = vi.fn(drawMap);
     const { user } = await setup(
-      {},
+      { renderMap },
       { memory: { homeCity: { location: located("us-wa-seattle", 47.61, -122.33) } } },
     );
     await waitFor(() => expect(renderMap).toHaveBeenCalled());
@@ -920,24 +910,96 @@ describe("the map", () => {
     await user.click(screen.getByRole("button", { name: /From: Seattle/ }));
   });
 
-  it("asks again when the server's first answer is nothing or fails, so the box is not left blank", async () => {
-    const located = { ...place("us-wa-seattle"), latitude: 1, longitude: 2 };
-    renderMap.mockResolvedValueOnce(null as never);
-    renderMap.mockRejectedValueOnce(new Error("down"));
-    await setup({}, { memory: { homeCity: { location: located } } });
-    expect(await screen.findByTestId("map", {}, { timeout: 4000 })).toBeTruthy();
+  // The server action streams its element, so it can arrive with a part still missing. `lazy` is how React sees that part.
+  function streamedMap(id: string) {
+    let arrive = () => {};
+    const rest = new Promise<{ default: () => React.JSX.Element }>((resolve) => {
+      arrive = () => resolve({ default: () => <div data-testid={id} /> });
+    });
+    const Rest = lazy(() => rest);
+    return { node: <Rest />, arrive: () => act(async () => arrive()) };
+  }
+
+  // #657: a half-arrived map must not hold up clicks, whether or not a map is already drawn.
+  it.each(["first", "replacement"])(
+    "takes clicks while a %s map is still streaming, and lets a newer map win",
+    async (which) => {
+      const location = { ...place("us-wa-seattle"), latitude: 47.61, longitude: -122.33 };
+      const fly = streamedMap("map-fly");
+      const drive = streamedMap("map-drive");
+      const renderMap = vi.fn<RenderMap>(async ({ mode }) =>
+        mode === "drive" ? drive.node : mode === "fly" ? fly.node : <div data-testid="map-other" />,
+      );
+      const asked = async (mode: string) => {
+        await waitFor(() => expect(renderMap.mock.lastCall?.[0].mode).toBe(mode));
+        await act(async () => {});
+      };
+      const radio = (name: string) => screen.getByRole<HTMLInputElement>("radio", { name });
+      const { user } = await setup({ renderMap }, { memory: { homeCity: { location } } });
+      await chooseDestination(user, "lon", /England/);
+      await user.click(next());
+      setDates("2026-11-12", "2026-11-22");
+      await user.click(next());
+      await asked("fly");
+
+      if (which === "replacement") {
+        await fly.arrive();
+        expect(screen.getByTestId("map-fly").closest("[data-map-ready]")).toBeTruthy();
+        await user.click(radio("Drive"));
+        await asked("drive");
+        // The old map stays, not marked as current, until the new one is complete.
+        expect(screen.getByTestId("map-fly").closest("[data-map-ready]")).toBeNull();
+      }
+
+      await user.click(radio("Train or other"));
+      expect(radio("Train or other").checked).toBe(true);
+
+      // The newer map replaces the unfinished one, which changes nothing if it completes later.
+      await asked("other");
+      expect(await screen.findByTestId("map-other")).toBeTruthy();
+      await (which === "first" ? fly : drive).arrive();
+      expect(screen.getByTestId("map-other").closest("[data-map-ready]")).toBeTruthy();
+      expect(screen.queryByTestId(which === "first" ? "map-fly" : "map-drive")).toBeNull();
+    },
+  );
+
+  async function runMapRetries(renderMap: Mock<RenderMap>) {
+    const location = { ...place("us-wa-seattle"), latitude: 1, longitude: 2 };
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    onTestFinished(() => {
+      vi.useRealTimers();
+    });
+    await act(async () => {
+      renderPlan(memory({ homeCity: { location } }), { renderMap });
+    });
+    // Check the initial debounce and both retry boundaries, including the wait before each call.
+    for (const [attempt, delay] of [150, 600, 600].entries()) {
+      await act(async () => vi.advanceTimersByTimeAsync(delay - 1));
+      expect(renderMap).toHaveBeenCalledTimes(attempt);
+      expect(screen.queryByTestId("map")).toBeNull();
+      expect(document.querySelector("[data-map-ready]")).toBeNull();
+      await act(async () => vi.advanceTimersByTimeAsync(1));
+      expect(renderMap).toHaveBeenCalledTimes(attempt + 1);
+    }
+    await act(async () => vi.advanceTimersByTimeAsync(600));
     expect(renderMap).toHaveBeenCalledTimes(3);
+  }
+
+  it("retries an empty response and a failure, then shows the successful map", async () => {
+    const renderMap = vi
+      .fn(drawMap)
+      .mockResolvedValueOnce(null)
+      .mockRejectedValueOnce(new Error("down"));
+    await runMapRetries(renderMap);
+    expect(screen.getByTestId("map").closest("[data-map-ready]")).toBeTruthy();
   });
 
-  it("gives up after the retries and shows no map (and no 'ready' mark), while the plan keeps working", async () => {
-    const located = { ...place("us-wa-seattle"), latitude: 1, longitude: 2 };
-    renderMap.mockRejectedValue(new Error("down"));
-    await setup({}, { memory: { homeCity: { location: located } } });
-    await waitFor(() => expect(renderMap).toHaveBeenCalledTimes(3), { timeout: 4000 });
+  it("stops after two retries without marking a failed map ready", async () => {
+    await runMapRetries(vi.fn(drawMap).mockRejectedValue(new Error("down")));
     expect(screen.queryByTestId("map")).toBeNull();
     expect(document.querySelector("[data-map-ready]")).toBeNull();
-    renderMap.mockReset();
-    renderMap.mockImplementation(async () => <div data-testid="map" />);
+    fireEvent.click(screen.getByRole("button", { name: /From: Seattle/ }));
+    expect(screen.getByRole("combobox", { name: "From" })).toBeTruthy();
   });
 });
 
@@ -1182,14 +1244,7 @@ describe("many past trips", () => {
       today: () => TODAY,
       staples: STAPLES,
     });
-    const user = userEvent.setup();
-    renderInApp(
-      <TripsSourceProvider source={source}>
-        <PlanScreen getToday={() => TODAY} renderMap={renderMap} />
-      </TripsSourceProvider>,
-    );
-    await screen.findByRole("heading", { name: "Plan a trip", level: 1 });
-    await waitFor(() => expect(screen.queryByLabelText("Loading")).toBeNull());
+    const user = await openPlan(source);
     await toStartingList(user);
     await user.click(screen.getByRole("checkbox", { name: /Copy a past trip/ }));
     expect(screen.getAllByRole("radio")).toHaveLength(5);

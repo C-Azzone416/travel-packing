@@ -1,15 +1,10 @@
 name: CI
 
-# #3, #91, #98 — quality gates for every PR to develop/main, and the preview deploy after a green push to develop.
-# The repository is public, so standard runners are free: the goal is wall-clock time, and the work runs as parallel jobs
-# (checks, unit, the production builds, and phone and desktop e2e on SEPARATE runners). The job named `ci` at the bottom is
-# the one required check: it needs every job above it, always runs, and passes only if the mode's jobs all succeeded
-# (docs/ci.md). Root installs receive the repository's read-only, expiring Framebriar package token only for a push or a
-# same-repository pull request. A fork never receives private-package access. Deploy runs only on develop pushes.
-#
-# A draft pull request runs the cheap checks only, and its `ci` ends red on purpose, so a draft can never be mistaken for
-# validated; a ready pull request, and a push to develop or main, run everything. A push to develop whose files are
-# byte-identical to a pull request head that already passed the full run reuses that result.
+# #455. A pull request into develop runs the real validation with nothing to steal: anonymous installs from the public registry,
+# no secret but the read-only GITHUB_TOKEN, no environment, a read-only token and no deploy. A pull request into main runs only the
+# scans and the tree bridge. Only the `deploy` job, on a push to develop, receives secrets. These rules are checked by
+# `npm run check:workflows`, which detects drift but cannot stop a same-repository pull request from editing this file, so the
+# repository must hold no repository-level secret (docs/ci.md).
 on:
   pull_request:
     branches:
@@ -30,29 +25,28 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
-  # quick (draft pull request), full, or reused (identical files already fully validated). Fails safe to full. Every
-  # heavy job waits for this one, so they can never disagree about the mode.
+  # The mode job and every install job run for pull requests into develop and for develop/main pushes, never for a PR into main.
   mode:
+    if: (github.event_name == 'pull_request' && github.base_ref == 'develop') || (github.event_name == 'push' && (github.ref == 'refs/heads/develop' || github.ref == 'refs/heads/main') && github.ref_protected)
     # #397: pinned; ubuntu-latest (Ubuntu 26) lacks libicudata.so.74 for Playwright WebKit. Unpin after a Playwright bump supports Ubuntu 26.
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
       contents: read
-      pull-requests: read # lists the pull requests of a commit
-      actions: read # reads earlier `ci` runs
+      pull-requests: read # reads whether the pull request is a draft right now
     outputs:
       mode: ${{ steps.mode.outputs.mode }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version-file: .nvmrc
-          cache: npm
+          package-manager-cache: false
 
       - name: Install
-        env:
-          NODE_AUTH_TOKEN: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && secrets.FRAMEBRIAR_PACKAGES_TOKEN || '' }}
         run: npm ci --ignore-scripts
 
       - name: Run install scripts without package credential
@@ -62,14 +56,44 @@ jobs:
         id: mode
         env:
           EVENT_NAME: ${{ github.event_name }}
-          REF: ${{ github.ref }}
           PR_NUMBER: ${{ github.event.pull_request.number }} # the draft flag is read live: the event payload can be stale
-          SHA: ${{ github.event.pull_request.head.sha || github.sha }}
           GH_TOKEN: ${{ github.token }}
         run: npx tsx scripts/ci-mode.ts
 
-  # Fast static checks. They run in every mode and start at once (they do not wait for the mode).
-  checks:
+  # PRs into main only. Credential-free evidence: the PR's tree must equal the tree of a completed, successful, FULL develop push run
+  # (scripts/ci-tree-bridge.mjs reads it from the GitHub API). No environment, cache, install, artifact or secret; read-only token.
+  bridge:
+    if: github.event_name == 'pull_request' && github.base_ref == 'main' && github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      actions: read # reads develop's `ci` runs and jobs
+      pull-requests: read
+    steps:
+      # The helper comes from protected develop, not from the pull request's own tree (a PR cannot edit the code that judges it).
+      # This does not make the Actions check tamper-proof: a PR that edits this workflow is still caught only by review.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: refs/heads/develop
+          persist-credentials: false
+          sparse-checkout: |
+            scripts/ci-tree-bridge.mjs
+            .nvmrc
+          sparse-checkout-cone-mode: false
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .nvmrc
+          package-manager-cache: false
+
+      - name: Verify the tree was validated on develop
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node scripts/ci-tree-bridge.mjs
+
+  # Scans need no root install, private package permission or cache.
+  scan:
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:
@@ -79,32 +103,13 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0 # gitleaks scans history
+          persist-credentials: false
 
       # Secret scanning, first so a leaked secret fails the run before anything else spends time.
       - uses: gitleaks/gitleaks-action@ff98106e4c7b2bc287b24eaf42907196329070c7 # v2
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
-        with:
-          node-version-file: .nvmrc
-          cache: npm
-
-      - name: Install
-        env:
-          NODE_AUTH_TOKEN: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && secrets.FRAMEBRIAR_PACKAGES_TOKEN || '' }}
-        run: npm ci --ignore-scripts
-
-      - name: Run install scripts without package credential
-        run: npm rebuild esbuild unrs-resolver && node scripts/install-hooks.mjs
-
-      # Fails on any committed file over 1 MiB or any local database, build, test, dependency, or env file.
-      - name: Repository hygiene
-        run: npm run check:repo-hygiene
-
-      # Workflow syntax and expressions (actionlint, a pinned release verified by its published SHA-256, run from a
-      # temp directory), then our own contract: every action pinned to a full SHA, the deploy workflow's safety rules
-      # (#20) and this workflow's shape. Neither prints a secret or environment value.
       - name: Lint workflows (actionlint, pinned)
         env:
           ACTIONLINT_VERSION: 1.7.12
@@ -116,6 +121,40 @@ jobs:
           echo "${ACTIONLINT_SHA256}  ${archive}" | sha256sum -c -
           tar -xzf "$archive" -C "$RUNNER_TEMP" actionlint
           "$RUNNER_TEMP/actionlint" -color
+
+      - name: Node for dependency-free CI contract
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .nvmrc
+          package-manager-cache: false
+
+      - name: CI contract without dependencies
+        run: node --experimental-strip-types scripts/check-ci-contract.ts
+
+  checks:
+    needs: scan
+    if: (github.event_name == 'pull_request' && github.base_ref == 'develop') || (github.event_name == 'push' && (github.ref == 'refs/heads/develop' || github.ref == 'refs/heads/main') && github.ref_protected)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .nvmrc
+          package-manager-cache: false
+
+      - name: Install
+        run: npm ci --ignore-scripts
+
+      - name: Run install scripts without package credential
+        run: npm rebuild esbuild unrs-resolver && node scripts/install-hooks.mjs
+
+      # Fails on any committed file over 1 MiB or any local database, build, test, dependency, or env file.
+      - name: Repository hygiene
+        run: npm run check:repo-hygiene
 
       - name: Workflow contract (pinned actions, deploy safety rules, ci shape)
         run: npm run check:workflows
@@ -130,6 +169,7 @@ jobs:
         run: |
           npm ci --prefix tools/vercel-cli --ignore-scripts
           tools/vercel-cli/node_modules/.bin/vercel --version
+          node --test tools/vercel-cli/compatibility.test.mjs
 
       - name: Lint
         run: npm run lint
@@ -140,24 +180,28 @@ jobs:
   # Unit and integration tests with the 90% coverage gate.
   unit:
     needs: mode
-    if: needs.mode.outputs.mode == 'full'
+    if: ((github.event_name == 'pull_request' && github.base_ref == 'develop') || (github.event_name == 'push' && (github.ref == 'refs/heads/develop' || github.ref == 'refs/heads/main') && github.ref_protected)) && needs.mode.outputs.mode == 'full'
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version-file: .nvmrc
-          cache: npm
+          package-manager-cache: false
 
       - name: Install
-        env:
-          NODE_AUTH_TOKEN: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && secrets.FRAMEBRIAR_PACKAGES_TOKEN || '' }}
         run: npm ci --ignore-scripts
 
       - name: Run install scripts without package credential
         run: npm rebuild esbuild unrs-resolver && node scripts/install-hooks.mjs
+
+      # The e2e date helpers in real non-UTC zones with DST, one west and one east of UTC (#615); the zones live in the script.
+      - name: Date helpers in non-UTC zones
+        run: npm run test:tz
 
       # vitest exits non-zero when any coverage threshold (90%) is missed.
       # An explicit `shell: bash` enables pipefail (the default shell does
@@ -190,20 +234,20 @@ jobs:
   # no test-only code and no secrets. Both bundlers.
   build:
     needs: mode
-    if: needs.mode.outputs.mode == 'full'
+    if: ((github.event_name == 'pull_request' && github.base_ref == 'develop') || (github.event_name == 'push' && (github.ref == 'refs/heads/develop' || github.ref == 'refs/heads/main') && github.ref_protected)) && needs.mode.outputs.mode == 'full'
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version-file: .nvmrc
-          cache: npm
+          package-manager-cache: false
 
       - name: Install
-        env:
-          NODE_AUTH_TOKEN: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && secrets.FRAMEBRIAR_PACKAGES_TOKEN || '' }}
         run: npm ci --ignore-scripts
 
       - name: Run install scripts without package credential
@@ -246,6 +290,39 @@ jobs:
       - name: Scan the webpack client bundle
         run: npm run check:client-bundle
 
+      # What the Production deploy will build once it sets FEEDBACK_PRODUCTION_BUILD=1 (the deploy does not yet): the same build with
+      # that flag. It must contain the feedback feature (positive check) and still no capture, e2e-only module or server-only code in the
+      # browser files. Both bundlers. The unflagged builds above stay: unflagged Production must remain feedback-free.
+      - name: Build with feedback switched on (Turbopack)
+        run: npm run build:production-feedback
+
+      - name: Verify feedback is in the flagged Production build (Turbopack)
+        run: npm run check:production-feedback-in-build
+
+      - name: Verify no screenshot capture is in the flagged Production build (Turbopack)
+        run: npm run check:no-capture-in-build
+
+      - name: Verify the e2e-only sign-in is not in the flagged Production build (Turbopack)
+        run: npm run check:no-e2e-in-build
+
+      - name: Scan the flagged Production client bundle (Turbopack)
+        run: npm run check:client-bundle
+
+      - name: Build with feedback switched on (webpack)
+        run: npm run build:production-feedback:webpack
+
+      - name: Verify feedback is in the flagged Production build (webpack)
+        run: npm run check:production-feedback-in-build
+
+      - name: Verify no screenshot capture is in the flagged Production build (webpack)
+        run: npm run check:no-capture-in-build
+
+      - name: Verify the e2e-only sign-in is not in the flagged Production build (webpack)
+        run: npm run check:no-e2e-in-build
+
+      - name: Scan the flagged Production client bundle (webpack)
+        run: npm run check:client-bundle
+
       # The Preview deploy checks what `vercel build` makes (`.vercel/output` plus the `.next` its server functions point to), and a
       # pull request never reaches the deploy job: the first Preview deploy that carried server-side Framebriar code (#259) failed
       # its own check for exactly that reason. So the same build is made here, offline (a placeholder project, no token, no call to
@@ -269,20 +346,20 @@ jobs:
   # never deployed and lives for a day, only in this workflow run.
   e2e-build:
     needs: mode
-    if: needs.mode.outputs.mode == 'full'
+    if: ((github.event_name == 'pull_request' && github.base_ref == 'develop') || (github.event_name == 'push' && (github.ref == 'refs/heads/develop' || github.ref == 'refs/heads/main') && github.ref_protected)) && needs.mode.outputs.mode == 'full'
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version-file: .nvmrc
-          cache: npm
+          package-manager-cache: false
 
       - name: Install
-        env:
-          NODE_AUTH_TOKEN: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && secrets.FRAMEBRIAR_PACKAGES_TOKEN || '' }}
         run: npm ci --ignore-scripts
 
       - name: Run install scripts without package credential
@@ -308,9 +385,10 @@ jobs:
   e2e:
     name: e2e (${{ matrix.project }})
     needs: [mode, e2e-build]
-    if: needs.mode.outputs.mode == 'full'
+    if: ((github.event_name == 'pull_request' && github.base_ref == 'develop') || (github.event_name == 'push' && (github.ref == 'refs/heads/develop' || github.ref == 'refs/heads/main') && github.ref_protected)) && needs.mode.outputs.mode == 'full'
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    # Desktop tests took 25m19s in run 51971209302; allow setup/retry and artifact time separately.
+    timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
@@ -323,15 +401,15 @@ jobs:
             browser: chromium
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version-file: .nvmrc
-          cache: npm
+          package-manager-cache: false
 
       - name: Install
-        env:
-          NODE_AUTH_TOKEN: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && secrets.FRAMEBRIAR_PACKAGES_TOKEN || '' }}
         run: npm ci --ignore-scripts
 
       - name: Run install scripts without package credential
@@ -350,13 +428,17 @@ jobs:
       # (`--with-deps`); only the download is skipped on a cache hit.
       - name: Playwright version
         id: playwright
-        run: echo "version=$(npx playwright --version | awk '{print $2}')" >> "$GITHUB_OUTPUT"
+        run: |
+          echo "version=$(npx playwright --version | awk '{print $2}')" >> "$GITHUB_OUTPUT"
+          # ImageOS (e.g. ubuntu24) is set by the runner itself, so it is not in the `env` context: read it here.
+          # It changes with the Ubuntu major version but not with weekly image revisions (#397, #402).
+          echo "image=${ImageOS:?}" >> "$GITHUB_OUTPUT"
 
       - name: Cache Playwright browsers
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.cache/ms-playwright
-          key: playwright-${{ runner.os }}-${{ matrix.browser }}-${{ steps.playwright.outputs.version }}
+          key: playwright-${{ runner.os }}-${{ steps.playwright.outputs.image }}-${{ matrix.browser }}-${{ steps.playwright.outputs.version }}
 
       # GitHub's runner mirror list has repeatedly selected an EC2 mirror that stalls browser dependency downloads.
       # Prefer Ubuntu's primary signed archive for this apt-only step, retaining the signed security endpoint as fallback.
@@ -398,6 +480,7 @@ jobs:
 
       # E2E_PREBUILT makes Playwright start the downloaded build instead of building again (playwright.config.ts).
       - name: E2E (${{ matrix.project }})
+        timeout-minutes: 30
         env:
           E2E_PREBUILT: "1"
           E2E_PROJECT: ${{ matrix.project }}
@@ -418,10 +501,10 @@ jobs:
   # THE required check. It stays named `ci` (the review gate, the production release check and the deploy all read it by
   # name), runs even when something above failed or was cancelled, and decides from the mode:
   #   full   - every job above succeeded (a skipped or cancelled job is a failure);
-  #   reused - the checks succeeded and the heavy jobs were skipped on purpose (or succeeded);
   #   quick  - always red: this is a draft, the full validation did not run.
+  # A pull request into main is the exception: it passes on the scan and the tree bridge alone.
   ci:
-    needs: [mode, checks, unit, build, e2e-build, e2e]
+    needs: [mode, scan, checks, unit, build, e2e-build, e2e, bridge]
     if: always()
     runs-on: ubuntu-24.04
     timeout-minutes: 5
@@ -432,9 +515,21 @@ jobs:
           MODE: ${{ needs.mode.outputs.mode }}
         run: |
           result() { echo "$NEEDS" | jq -r --arg job "$1" '.[$job].result // "missing"'; }
-          for job in mode checks unit build e2e-build e2e; do echo "$job: $(result "$job")"; done
+          for job in mode scan checks unit build e2e-build e2e bridge; do echo "$job: $(result "$job")"; done
           echo "mode: ${MODE:-unknown}"
           fail() { echo "::error::$1"; exit 1; }
+          # A pull request into main passes only on the bridge's proof that its exact tree already passed full develop validation.
+          if [ "$GITHUB_EVENT_NAME" = pull_request ] && [ "$GITHUB_BASE_REF" = main ] && [ "$(result bridge)" = success ]; then
+            [ "$(result scan)" = success ] || fail "the scan job did not succeed"
+            echo "tree validated on develop"
+            exit 0
+          fi
+          case "$GITHUB_EVENT_NAME" in
+            push) ;;
+            pull_request) [ "$GITHUB_BASE_REF" = develop ] || fail "A pull request into main passes only through a successful tree bridge." ;;
+            *) fail "unexpected event" ;;
+          esac
+          [ "$(result scan)" = success ] || fail "the scan job did not succeed"
           [ "$(result mode)" = success ] || fail "the mode job did not succeed"
           [ "$(result checks)" = success ] || fail "the checks job did not succeed"
           case "$MODE" in
@@ -442,22 +537,17 @@ jobs:
               for job in unit build e2e-build e2e; do
                 [ "$(result "$job")" = success ] || fail "the $job job did not succeed"
               done ;;
-            reused)
-              for job in unit build e2e-build e2e; do
-                case "$(result "$job")" in success|skipped) ;; *) fail "the $job job did not succeed" ;; esac
-              done ;;
-            quick) fail "Cheap checks passed, but the full validation did not run on this draft. Mark the pull request ready for review to run it." ;;
+            quick) fail "Cheap checks passed, but the full validation did not run on this draft." ;;
             *) fail "unknown mode" ;;
           esac
 
-  # The preview deploy runs after, and only after, a green full-or-reused `ci` on a push to develop. Native `needs:` means
-  # no job sits polling for CI. The deploy workflow is the same file the manual production run uses; it decides its own
-  # target from this event (a push to develop can only mean preview) and never deploys production here.
+  # The preview deploy runs after, and only after, a green `ci` on a push to develop. Native `needs:` means no job sits polling
+  # for CI. The deploy workflow is the same file the manual production run uses; it decides its own target from this event (a push
+  # to develop can only mean preview) and never deploys production here.
   deploy:
     needs: ci
     # Not just `needs: ci`: a job with no status function in its `if` gets an implicit success() that is false when ANY ancestor was
-    # skipped, and a reused push skips the heavy jobs behind `ci`. So gate on ci's own result (it already means "everything passed, or
-    # the identical files already did") and name the status function explicitly. Without it no reused push would ever deploy (#105).
+    # skipped, and a push skips the `bridge` job behind `ci`. So gate on ci's own result and name the status function explicitly (#105).
     if: ${{ !cancelled() && needs.ci.result == 'success' && github.event_name == 'push' && github.ref == 'refs/heads/develop' }}
     permissions:
       contents: read

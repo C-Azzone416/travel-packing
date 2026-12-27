@@ -5,11 +5,27 @@ import { fileURLToPath } from "node:url";
 export default defineConfig({
   plugins: [react()],
   resolve: {
-    alias: {
-      "@": fileURLToPath(new URL("./src", import.meta.url)),
+    alias: [
+      // The vendored MIT SDK source (vendor/framebriar); the same mapping as tsconfig `paths`.
+      {
+        find: "@masra91/framebriar/protocol",
+        replacement: fileURLToPath(
+          new URL("./vendor/framebriar/src/protocol.mjs", import.meta.url),
+        ),
+      },
+      {
+        find: /^@masra91\/framebriar\/browser\/([a-z-]+)$/,
+        replacement:
+          fileURLToPath(new URL("./vendor/framebriar/adapters/browser", import.meta.url)) +
+          "/$1.mjs",
+      },
+      { find: "@", replacement: fileURLToPath(new URL("./src", import.meta.url)) },
       // The real package throws outside React Server Components; in unit tests it is a no-op.
-      "server-only": fileURLToPath(new URL("./src/test/server-only.ts", import.meta.url)),
-    },
+      {
+        find: "server-only",
+        replacement: fileURLToPath(new URL("./src/test/server-only.ts", import.meta.url)),
+      },
+    ],
   },
   test: {
     environment: "node",

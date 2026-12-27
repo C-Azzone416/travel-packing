@@ -108,6 +108,19 @@ describe("verifyParityProblems: each drift is caught", () => {
       /"test:e2e" 2x/,
     ],
     [
+      "the date-helper zone run dropped from ci.yml",
+      mutate("        run: npm run test:tz\n", "        run: true\n"),
+      /"test:tz" 1x but ci.yml runs it 0x/,
+    ],
+    [
+      "the date-helper zone run run by hand in ci.yml",
+      mutate(
+        "        run: npm run test:tz\n",
+        "        run: npx vitest run src/lib/e2e-dates.test.ts\n",
+      ),
+      /"test:tz" 1x but ci.yml runs it 0x/,
+    ],
+    [
       "the e2e build dropped from ci.yml",
       mutate("        run: npm run build:e2e\n", "        run: true\n"),
       /"build:e2e" 1x but ci.yml runs it 0x/,
@@ -233,12 +246,12 @@ describe("formatSummary", () => {
       'verify quick: FAILED at "Lint" on abc12345 (+ uncommitted changes)',
     );
     expect(text).toContain("FAIL  Lint: exit code 3");
-    expect(text).toMatch(/2 later steps not run/);
+    expect(text).toMatch(/3 later steps not run/);
   });
 
   it("uses the singular for one later step", () => {
     const two = steps.slice(-2);
-    const { runner } = fakeRunner({ failing: ["npm run typecheck --silent"] });
+    const { runner } = fakeRunner({ failing: ["npm run test:tz --silent"] });
     const text = formatSummary("quick", runSteps(two, runner), "h", two.length);
     expect(text).toContain("1 later step not run");
   });

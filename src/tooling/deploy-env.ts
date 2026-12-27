@@ -19,6 +19,10 @@ export const FORBIDDEN_EVERYWHERE = [
   "NEXT_PUBLIC_E2E_BUILD",
   "E2E_DATABASE_URL",
   "E2E_FRAMEBRIAR_PORT",
+  // Production feedback is switched on only by the deploy workflow's own build process (src/tooling/feedback-production.ts),
+  // never by a deployment setting; the public twin is what next.config.ts bakes into the bundles.
+  "FEEDBACK_PRODUCTION_BUILD",
+  "NEXT_PUBLIC_FEEDBACK_PRODUCTION_BUILD",
   // The seed target is chosen per run in CI, never configured on a deployed app.
   "SEED_DATABASE_URL",
   // Lets the location search be pointed at another server; for e2e only.
@@ -151,7 +155,7 @@ export function checkMigrationTarget(
 
 /**
  * Returns what is wrong with `env` for `target` (empty when it is fine). `productionDbHost` is the production
- * database's host name (not a credential), kept as a repository secret (masked in logs) so previews can refuse it.
+ * database's host name (not a credential), kept as an environment secret (masked in logs) so previews can refuse it.
  */
 export function checkDeployEnv(
   target: DeployTarget,
@@ -237,6 +241,10 @@ export function checkDeployEnv(
   if (target === "production") {
     if (closeAccount === "1") {
       problems.push("CLOSE_ACCOUNT_ENABLED must not be enabled in production");
+    }
+    // The key ring is for the Vercel Production runtime only; the build must not hold it.
+    if (env.FRAMEBRIAR_CREDENTIAL_KEYS !== undefined) {
+      problems.push("FRAMEBRIAR_CREDENTIAL_KEYS must not be in the Production build environment");
     }
     // Production proves it is looking at ITS database: both connection strings must be on PRODUCTION_DB_HOST.
     const prodHost = productionHost(productionDbHost);

@@ -17,14 +17,26 @@ if any locked package has no integrity hash or comes from outside the npm regist
 
 ## Overrides
 
-The 64.5.0 graph shipped with known advisories in transitive packages (`tar`, `js-yaml`, `minimatch`, `path-to-regexp`, `smol-toml`,
-`ajv`, `undici`, `zod`). `package.json` `overrides` pins each to a fixed release without changing the CLI version: same-major for
-the first six, `undici` (5.x copies) to 6.29.1 and `zod` to 4.6.6 (a major jump), which brought `npm audit` to 0 findings. `@fastify/busboy`
-drops out of the graph with `undici` 6. After any change here, prove it from the lock: `npm ci --ignore-scripts`, `vercel --version`,
-`vercel build --help`, `vercel deploy --help`, and an offline `vercel build` of the app. Re-check the overrides on every CLI upgrade;
-drop any the new release no longer needs.
+The CLI remains at 64.5.0. Existing overrides cover `js-yaml`, `path-to-regexp`, `smol-toml`, `ajv`, `undici`, and `zod`.
+The tar override is now 7.5.24 (a same-major patch); semver 6.x and 7.x are pinned to 6.3.2 and 7.8.6 respectively.
+Targeted overrides now move glob 13.x to 14.0.9 and minimatch 10.x to 11.0.28. The older minimatch 3.x used by
+`@ts-morph/common` is outside those advisory ranges and remains unchanged. Both replacement packages support the Node version
+in `.nvmrc` and CommonJS consumers. Offline compatibility tests exercise NFT asset/dynamic-require/shared-library glob
+patterns (including hidden files, ignored `node_modules`, and directory exclusion), an actual NFT trace, and Python workspace
+member/exclude matching. Run them after installing the CLI:
 
-The lock must install on the npm that ships with the Node in `.nvmrc` (npm 10), not only on a newer local npm: a keyed override
-such as `undici@^5` left a lock npm 10 refused (`Missing: undici@5.29.0 from lock file`). Write the lock with that npm
-(`npx npm@10 install --package-lock-only --ignore-scripts`). The `checks` job in `ci.yml` runs the same `npm ci` and `vercel --version`
-on every pull request, so a lock the runner cannot install fails the PR instead of the first deploy.
+```sh
+node --test tools/vercel-cli/compatibility.test.mjs
+```
+
+These changes **do not make the CLI graph audit-clean**: tar advisories still require 8.x. A global tar 8 override is unsafe:
+`@vercel/fun` and `@mapbox/node-pre-gyp` expect `tar.extract(options)` to return a writable Node stream, while tar 8 returns a
+Promise and requires an input or file. Upstream consumer changes are needed. Do not infer safety from the CLI version or a
+platform omitting optional builders. Offline tests do not prove a live Vercel build or deploy.
+After any change here, prove the lock with `npm ci --ignore-scripts`, `vercel --version`, `vercel build --help`, and
+`vercel deploy --help`. Offline command checks do not replace a build or deploy acceptance check.
+
+The lock must install with the npm shipped with the supported Node in `.nvmrc`. Generate from a clean directory with
+npm 11 so optional packages for other platforms remain locked; verify installation on the runner’s npm as well.
+The `checks` job in `ci.yml` runs the locked `npm ci`, `vercel --version`, and these six offline compatibility tests
+on pull requests into `develop` and protected pushes to `develop` or `main`.

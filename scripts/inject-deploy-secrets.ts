@@ -8,6 +8,7 @@ import {
   INJECTED_SECRETS,
   applyFramebriarKeys,
   injectSecrets,
+  pulledKeyRingIsReadable,
 } from "../src/tooling/preview-secrets";
 
 const file = process.argv[2];
@@ -27,13 +28,22 @@ try {
     for (const problem of result.problems) console.error(`${target} secrets: ${problem}`);
     process.exit(1);
   }
-  // Optional and Preview-only: it can never fail the deploy, and a missing or invalid ring just leaves enrollment unavailable.
-  const keys = applyFramebriarKeys(result.text, process.env, target);
+  // Preview: optional (a missing or invalid ring just leaves enrollment unavailable). Production: the ring is runtime-only, so no
+  // value is taken from this process, the pulled entry is removed, and a readable one stops the run.
+  if (target === "production" && pulledKeyRingIsReadable(result.text)) {
+    console.error(
+      `production secrets: ${FRAMEBRIAR_KEYS_SECRET} is readable through vercel pull; store it in Vercel as Sensitive. Nothing was built.`,
+    );
+    process.exit(1);
+  }
+  const keys = applyFramebriarKeys(result.text, target === "preview" ? process.env : {});
   writeFileSync(file, keys.text);
   chmodSync(file, 0o600);
   console.log(`${target} secrets: injected ${INJECTED_SECRETS.join(", ")} (values not shown)`);
   console.log(
-    `${target} secrets: ${FRAMEBRIAR_KEYS_SECRET} ${keys.state}${keys.state === "injected" ? "" : " (account feedback enrollment stays unavailable)"}`,
+    target === "production"
+      ? `${target} secrets: ${FRAMEBRIAR_KEYS_SECRET} left to the Vercel runtime (not read by this build)`
+      : `${target} secrets: ${FRAMEBRIAR_KEYS_SECRET} ${keys.state}${keys.state === "injected" ? "" : " (account feedback enrollment stays unavailable)"}`,
   );
   const allowlist = describeAllowlist(
     process.env.OWNER_EMAIL_ALLOWLIST,

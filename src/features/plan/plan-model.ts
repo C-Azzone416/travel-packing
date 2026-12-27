@@ -4,8 +4,7 @@
 // shows is the count the created trip has. No React, no clock: `today` is passed in.
 
 import { calculateSuggestions, normalizeTripDates, parseDate } from "@/domain/calc";
-import { CUBE_LABELS, CUBES, itemCube, weatherCubeLabel, type Cube } from "@/domain/cubes";
-import { packedTotals } from "@/domain/readiness";
+import { CUBE_LABELS, CUBES, cubeLabel, itemsByCube, type Cube } from "@/domain/cubes";
 import { tripItemsFromList } from "@/domain/saved-lists";
 import type { Staple, TripConfig, TripItem } from "@/domain/trip";
 import { DEFAULT_THEME, type ThemeId } from "@/domain/themes";
@@ -230,25 +229,17 @@ export function previewTrip({
   if (!saved.ok) return null;
   const trip = list ? saved.trip : applyWeatherChanges(saved.trip, accepted);
   // The same quantity total the packing screen counts against (#456); the toiletry bag is not an item.
-  return { ...summarizeItems(trip.items), total: packedTotals(trip).total };
+  return summarizeItems(trip.items);
 }
 
 /** Group items into the cubes they live in. */
 export function summarizeItems(items: readonly TripItem[]): PlanPreview {
-  const counts = new Map<Cube, TripItem[]>();
-  for (const item of items) {
-    const cube = itemCube(item);
-    counts.set(cube, [...(counts.get(cube) ?? []), item]);
-  }
+  const byCube = itemsByCube(items);
   const quantity = (list: readonly TripItem[]) => list.reduce((sum, item) => sum + item.qty, 0);
-  const cubes = CUBES.filter((cube) => counts.has(cube)).map((cube) => {
-    const inCube = counts.get(cube) as TripItem[];
-    return {
-      cube,
-      label:
-        cube === "weather" ? weatherCubeLabel(inCube.map((item) => item.id)) : CUBE_LABELS[cube],
-      count: quantity(inCube),
-    };
+  const cubes = CUBES.flatMap((cube) => {
+    const inCube = byCube.get(cube);
+    if (!inCube) return [];
+    return [{ cube, label: cubeLabel(cube, inCube), count: quantity(inCube) }];
   });
   return { items: [...items], total: quantity(items), cubes };
 }

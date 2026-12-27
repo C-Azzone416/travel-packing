@@ -157,7 +157,8 @@ function tripWeather(days: readonly DayWeather[], dates: readonly string[]): Day
 }
 
 export function hasUsableWeather(days: readonly DayWeather[], config: CalcConfig): boolean {
-  return tripWeather(days, tripDates(config.start, config.end)).length > 0;
+  const inTrip = new Set(tripDates(config.start, config.end));
+  return days.some((day) => inTrip.has(day.date));
 }
 
 const MAX_PLACES = 2;
@@ -167,10 +168,19 @@ function capped(entries: readonly string[]): string {
   return entries.length > MAX_PLACES ? `${shown} and more` : shown;
 }
 
-function byStop(matching: readonly DayWeather[]): [number, DayWeather[]][] {
-  const groups = new Map<number, DayWeather[]>();
-  for (const day of matching)
-    groups.set(day.stopIndex, [...(groups.get(day.stopIndex) ?? []), day]);
+function byStop(matching: readonly DayWeather[]) {
+  const groups = new Map<number, { count: number; first: string; last: string }>();
+  for (const { stopIndex, date } of matching) {
+    const group = groups.get(stopIndex);
+    if (group) {
+      group.count++;
+      // Rain-jacket matches combine two lists, so the first report need not be the earliest.
+      if (date < group.first) group.first = date;
+      if (date > group.last) group.last = date;
+    } else {
+      groups.set(stopIndex, { count: 1, first: date, last: date });
+    }
+  }
   return [...groups].sort(([a], [b]) => a - b);
 }
 
@@ -185,12 +195,12 @@ function placesWithDates(
   names: readonly string[],
   formatRange: RangeFormatter,
 ): string {
-  const entries = byStop(matching).map(([index, days]) => {
-    const dates = days.map((day) => day.date).sort();
-    const range = formatRange(dates[0], dates[dates.length - 1]);
+  const stops = byStop(matching);
+  const entries = stops.map(([index, { first, last }]) => {
+    const range = formatRange(first, last);
     return names[index] ? `${names[index]}, ${range}` : range;
   });
-  const anyNamed = byStop(matching).some(([index]) => names[index]);
+  const anyNamed = stops.some(([index]) => names[index]);
   return `${anyNamed ? " in " : ", "}${capped(entries)}`;
 }
 
@@ -210,21 +220,15 @@ const BAND_ORDER: readonly ClothingBand[] = ["hot", "warm", "cool", "cold"];
  */
 function clothingReason(matching: readonly DayWeather[], names: readonly string[]): string {
   if (matching.length === 0) return "Mostly cool days";
-  const counts = BAND_ORDER.map(
-    (band) => matching.filter((day) => classifyDay(day.highC) === band).length,
-  );
-  const mostly = BAND_ORDER[counts.indexOf(Math.max(...counts))];
-  let reason = `Mostly ${mostly} days`;
-  const others = BAND_ORDER.map((band, at) => ({ band, count: counts[at] })).filter(
-    (entry) => entry.band !== mostly && entry.count > 0,
-  );
-  if (others.length === 0) return reason;
-  const other = others.reduce((best, entry) => (entry.count > best.count ? entry : best));
-  const inBand = matching.filter((day) => classifyDay(day.highC) === other.band);
-  const [index, days] = byStop(inBand).sort(([, a], [, b]) => b.length - a.length)[0];
+  const byBand: Record<ClothingBand, DayWeather[]> = { hot: [], warm: [], cool: [], cold: [] };
+  for (const day of matching) byBand[classifyDay(day.highC)].push(day);
+  // Stable sorts keep band order and then stop index as the tie-breakers.
+  const [mostly, other] = [...BAND_ORDER].sort((a, b) => byBand[b].length - byBand[a].length);
+  const reason = `Mostly ${mostly} days`;
+  if (!byBand[other].length) return reason;
+  const [index, { count }] = byStop(byBand[other]).sort(([, a], [, b]) => b.count - a.count)[0];
   const city = names[index] ? ` in ${names[index]}` : "";
-  reason += `; ${days.length} ${other.band} days${city}`;
-  return reason;
+  return `${reason}; ${count} ${other} days${city}`;
 }
 
 export function legacyClothing(everydayLooks: number, laundry: boolean): Suggestion[] {
@@ -262,16 +266,28 @@ export function recommendPacking(input: RecommendInput): WeatherRecommendation {
 
   if (weather.length === 0) return { clothing: legacyClothing(everydayLooks, laundry), extras: [] };
 
-  const byDate = new Map(weather.map((day) => [day.date, day]));
   // The arrival day counts (the travel outfit is worn, not packed); only a covered return day is left out. A day trip has none.
-  const dailyDates = dates.length <= 1 ? [] : returnOutfit ? dates.slice(0, -1) : dates;
-  const counts = LOOKS.map(
-    (look) => dailyDates.filter((date) => lookFor(byDate.get(date)?.highC ?? null) === look).length,
+  const dailyLooks = new Map<string, Look>();
+  const missingLook = lookFor(null);
+  for (let i = 0; i < everydayLooks; i++) dailyLooks.set(dates[i], missingLook);
+  const byLook: Record<Look, DayWeather[]> = {
+    "short-shorts": [],
+    "short-pants": [],
+    "long-pants": [],
+  };
+  for (const day of weather) {
+    if (!dailyLooks.has(day.date)) continue;
+    const look = lookFor(day.highC);
+    // The last report per date sets quantities, but every report contributes to the reasons.
+    dailyLooks.set(day.date, look);
+    byLook[look].push(day);
+  }
+  const counts: Record<Look, number> = { "short-shorts": 0, "short-pants": 0, "long-pants": 0 };
+  for (const look of dailyLooks.values()) counts[look]++;
+  const [shortShorts, shortPants, longPants] = allocateLargestRemainder(
+    everydayLooks,
+    LOOKS.map((look) => counts[look]),
   );
-  const [shortShorts, shortPants, longPants] = allocateLargestRemainder(everydayLooks, counts);
-
-  const daysOf = (look: Look) =>
-    weather.filter((day) => dailyDates.includes(day.date) && lookFor(day.highC) === look);
   const shortTops = shortShorts + shortPants;
   const shorts = shortShorts;
   const pants = shortPants + longPants;
@@ -289,9 +305,9 @@ export function recommendPacking(input: RecommendInput): WeatherRecommendation {
       tag: id === "tops-short" || id === "bottoms-shorts" ? "Warm" : "Cool",
     });
   };
-  const hotDays = daysOf("short-shorts");
-  const shortSleeveDays = [...hotDays, ...daysOf("short-pants")];
-  const pantsDays = [...daysOf("short-pants"), ...daysOf("long-pants")];
+  const hotDays = byLook["short-shorts"];
+  const shortSleeveDays = [...hotDays, ...byLook["short-pants"]];
+  const pantsDays = [...byLook["short-pants"], ...byLook["long-pants"]];
   addClothing(
     "tops-short",
     "Short-sleeve tops",
@@ -302,7 +318,7 @@ export function recommendPacking(input: RecommendInput): WeatherRecommendation {
     "tops-long",
     "Long-sleeve tops",
     laundry ? Math.ceil(longPants / 2) : longPants,
-    daysOf("long-pants"),
+    byLook["long-pants"],
   );
   addClothing("bottoms-shorts", "Shorts", bottomsFor(shorts, laundry), hotDays);
   addClothing("bottoms-pants", "Pants", bottomsFor(pants, laundry), pantsDays);

@@ -6,7 +6,7 @@
 
 import type { Allowlist } from "../auth/allowlist";
 import { authorizeOwner } from "../auth/guard";
-import { PREVIEW_ORIGIN } from "../auth/request-origin";
+import { PREVIEW_ORIGIN, PRODUCTION_ORIGIN } from "../auth/request-origin";
 import type { AuthProvider } from "../auth/types";
 import { createRateLimiter, type RateLimiter } from "../locations/rate-limit";
 import type { EnrollmentError, EnrollmentService } from "./enrollment-service";
@@ -19,6 +19,14 @@ export { FRAMEBRIAR_SERVER_MARKER };
 type Env = Record<string, string | undefined>;
 
 export const LOCAL_ORIGIN = "http://localhost:8080";
+
+// The build-time bit (next.config.ts sets it only for a flagged Production build). It must be this literal expression for Next to
+// inline it: a Vercel function's runtime environment never carries it, so the default environment below adds the baked value.
+const BAKED_PRODUCTION_FEEDBACK = process.env.NEXT_PUBLIC_FEEDBACK_PRODUCTION_BUILD;
+const runtimeEnv = (): Env => ({
+  ...process.env,
+  NEXT_PUBLIC_FEEDBACK_PRODUCTION_BUILD: BAKED_PRODUCTION_FEEDBACK,
+});
 
 export type ErrorCode =
   | EnrollmentError
@@ -54,12 +62,17 @@ const STATUS: Record<ErrorCode, number> = {
 };
 
 /**
- * Whether this build carries the feature at all. Production never does: the build also replaces the whole route module with a
- * stub (next.config.ts), and this is the second, runtime lock. It mirrors the client's build gate: stable Preview, local
- * development and the synthetic e2e build.
+ * Whether this build carries the feature at all. Production carries it only when the build was explicitly flagged
+ * (FEEDBACK_PRODUCTION_BUILD, baked as NEXT_PUBLIC_FEEDBACK_PRODUCTION_BUILD; unset today, so Production stays dark): the build
+ * also replaces the whole route module with a stub otherwise (next.config.ts), and this is the second, runtime lock. It mirrors
+ * the client's build gate: flagged Production, stable Preview, local development and the synthetic e2e build.
  */
-export function feedbackServerEnabled(env: Env = process.env): boolean {
-  if (env.VERCEL_ENV === "production") return false;
+export function feedbackServerEnabled(env: Env = runtimeEnv()): boolean {
+  // A bundle baked for Production that is running anywhere else (a manual misdeployment to Preview, a local or e2e run, an unset
+  // VERCEL_ENV) is dark: the baked bit means "this is the Production build", and only Production's runtime may honour it.
+  if (env.NEXT_PUBLIC_FEEDBACK_PRODUCTION_BUILD === "1" && env.VERCEL_ENV !== "production")
+    return false;
+  if (env.VERCEL_ENV === "production") return env.NEXT_PUBLIC_FEEDBACK_PRODUCTION_BUILD === "1";
   return (
     env.VERCEL_ENV === "preview" ||
     env.NODE_ENV === "development" ||
@@ -68,8 +81,13 @@ export function feedbackServerEnabled(env: Env = process.env): boolean {
 }
 
 /** The origins a POST may come from. A different Preview deployment URL is not one of them. */
-export function trustedOrigins(request: Request, env: Env = process.env): string[] {
+export function trustedOrigins(request: Request, env: Env = runtimeEnv()): string[] {
+  if (env.NEXT_PUBLIC_FEEDBACK_PRODUCTION_BUILD === "1" && env.VERCEL_ENV !== "production")
+    return [];
   if (env.VERCEL_ENV === "preview") return [PREVIEW_ORIGIN];
+  // A generated Production deployment URL is not the public address, so it is not trusted either.
+  if (env.VERCEL_ENV === "production")
+    return env.NEXT_PUBLIC_FEEDBACK_PRODUCTION_BUILD === "1" ? [PRODUCTION_ORIGIN] : [];
   const own = new URL(request.url).origin;
   if (env.NEXT_PUBLIC_E2E_BUILD === "1") return [own];
   return env.NODE_ENV === "development" ? [LOCAL_ORIGIN] : [];
@@ -121,7 +139,7 @@ const JSON_BODY_BYTES = 1024;
 const INVITATION = /^[A-Za-z0-9_-]{16,128}$/;
 
 export function createFeedbackRoutes(deps: RouteDeps) {
-  const env = deps.env ?? process.env;
+  const env = deps.env ?? runtimeEnv();
   const limiters = Object.fromEntries(
     (Object.keys(LIMITS) as Kind[]).map((kind) => [
       kind,
