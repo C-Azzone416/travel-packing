@@ -19,9 +19,20 @@ if any locked package has no integrity hash or comes from outside the npm regist
 
 The CLI remains at 64.5.0. Existing overrides cover `js-yaml`, `path-to-regexp`, `smol-toml`, `ajv`, `undici`, and `zod`.
 The tar override is now 7.5.24 (a same-major patch); semver 6.x and 7.x are pinned to 6.3.2 and 7.8.6 respectively.
-The lock also updates glob to 13.0.7. These changes remove specific advisories, but **do not make this CLI graph audit-clean**:
-other tar advisories require 8.x, minimatch requires 11.x, and glob requires 14.x. Treat those as unresolved until the
-actual builder contracts have been verified; do not infer safety from the CLI version or a platform omitting optional builders.
+Targeted overrides now move glob 13.x to 14.0.9 and minimatch 10.x to 11.0.28. The older minimatch 3.x used by
+`@ts-morph/common` is outside those advisory ranges and remains unchanged. Both replacement packages support the Node version
+in `.nvmrc` and CommonJS consumers. Offline compatibility tests exercise NFT asset/dynamic-require/shared-library glob
+patterns (including hidden files, ignored `node_modules`, and directory exclusion), an actual NFT trace, and Python workspace
+member/exclude matching. Run them after installing the CLI:
+
+```sh
+node --test tools/vercel-cli/compatibility.test.mjs
+```
+
+These changes **do not make the CLI graph audit-clean**: tar advisories still require 8.x. A global tar 8 override is unsafe:
+`@vercel/fun` and `@mapbox/node-pre-gyp` expect `tar.extract(options)` to return a writable Node stream, while tar 8 returns a
+Promise and requires an input or file. Upstream consumer changes are needed. Do not infer safety from the CLI version or a
+platform omitting optional builders. Offline tests do not prove a live Vercel build or deploy.
 After any change here, prove the lock with `npm ci --ignore-scripts`, `vercel --version`, `vercel build --help`, and
 `vercel deploy --help`. Offline command checks do not replace a build or deploy acceptance check.
 
