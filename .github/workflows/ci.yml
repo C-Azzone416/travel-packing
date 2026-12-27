@@ -169,6 +169,7 @@ jobs:
         run: |
           npm ci --prefix tools/vercel-cli --ignore-scripts
           tools/vercel-cli/node_modules/.bin/vercel --version
+          node --test tools/vercel-cli/compatibility.test.mjs
 
       - name: Lint
         run: npm run lint
