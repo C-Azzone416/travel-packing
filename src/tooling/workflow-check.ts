@@ -833,12 +833,13 @@ export const PR_ACTIONS = [
 ] as const;
 
 /**
- * The only lines of a pull request job that may mention Vercel: the locked CLI's install and version, and the scan of the offline
- * Preview output (`npm run build:preview-output` names no Vercel). Every other form (bare, by path, `npx`) is refused.
+ * The only lines of a pull request job that may mention Vercel: the locked CLI's install, version and offline tests, and the scan of
+ * offline Preview output (`npm run build:preview-output` names no Vercel). Every other form (bare, by path, `npx`) is refused.
  */
 const PR_VERCEL_LINES: readonly string[] = [
   "npm ci --prefix tools/vercel-cli --ignore-scripts",
   "tools/vercel-cli/node_modules/.bin/vercel --version",
+  "node --test tools/vercel-cli/compatibility.test.mjs",
   "npm run check:preview-feedback-in-build -- .vercel/output .next",
 ];
 
