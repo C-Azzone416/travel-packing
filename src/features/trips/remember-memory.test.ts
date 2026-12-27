@@ -11,6 +11,7 @@ async function arrange() {
     staples: [],
   });
   const result = await source.addToiletryItem("san-diego", {
+    intentId: crypto.randomUUID(),
     name: "Wash",
     qty: 1,
     packLast: false,

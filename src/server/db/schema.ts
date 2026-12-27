@@ -620,6 +620,46 @@ export const weatherSuggestions = pgTable(
   ],
 );
 
+/**
+ * One row per committed Bathroom-item creation (#553): the client's intent id and the original request. A Retry whose
+ * reply was lost finds it and creates nothing; a changed request under the same id is STALE. Not a general request
+ * store, and not authorization. Kept until the trip is purged or the account deleted; no backfill for older items.
+ */
+export const toiletryCreationReceipts = pgTable(
+  "toiletry_creation_receipts",
+  {
+    ownerId: ownerId(),
+    intentId: uuid("intent_id").notNull(),
+    tripId: uuid("trip_id").notNull(),
+    name: text("original_name").notNull(),
+    qty: integer("original_qty").notNull(),
+    packLast: boolean("original_pack_last").notNull(),
+    scope: text("original_scope", { enum: ["this-trip", "remember"] }).notNull(),
+    createdAt: createdAt(),
+  },
+  (table) => [
+    primaryKey({
+      name: "toiletry_creation_receipts_pk",
+      columns: [table.ownerId, table.intentId],
+    }),
+    foreignKey({
+      name: "toiletry_creation_receipts_trip_fk",
+      columns: [table.tripId, table.ownerId],
+      foreignColumns: [trips.id, trips.ownerId],
+    }).onDelete("cascade"),
+    check(
+      "toiletry_creation_receipts_name_valid",
+      sql`btrim(${table.name}) = ${table.name} and char_length(${table.name}) between 1 and 120`,
+    ),
+    check("toiletry_creation_receipts_qty_range", sql`${table.qty} between 1 and 999`),
+    check(
+      "toiletry_creation_receipts_scope_known",
+      sql`${table.scope} in ('this-trip', 'remember')`,
+    ),
+    index("toiletry_creation_receipts_trip_idx").on(table.tripId, table.ownerId),
+  ],
+);
+
 export const FRAMEBRIAR_ENROLLMENT_STATES = ["active", "revoked", "disabled"] as const;
 
 /**

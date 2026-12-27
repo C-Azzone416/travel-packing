@@ -85,7 +85,13 @@ function tripActions(result: TripCommandResult = { ok: true, trip, signals }) {
 }
 
 const edit = { name: "Shades", qty: 2, timing: "main", scope: "this-trip" } as const;
-const toiletry = { name: "Face wash", qty: 1, packLast: false, scope: "this-trip" } as const;
+const toiletry = {
+  intentId: "6f1c2a4e-8b3d-4c5e-9f7a-1b2c3d4e5f60",
+  name: "Face wash",
+  qty: 1,
+  packLast: false,
+  scope: "this-trip",
+} as const;
 const camera = { name: "Camera", category: "Tech", neededQty: 2 };
 const config = {
   laundry: true,

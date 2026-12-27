@@ -80,8 +80,10 @@ export const editItemInput = z
 export const removeItemInput = z
   .object({ tripId, itemId, scope, expected: rememberExpectation })
   .superRefine(requireRemember);
+/** `intentId` is required: one per creation intent, kept through Retry (#553). Old clients without it are refused. */
 export const addToiletryItemInput = z.object({
   tripId,
+  intentId: z.uuid(),
   name,
   qty,
   packLast: z.boolean(),
