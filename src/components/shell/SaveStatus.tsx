@@ -19,11 +19,19 @@ export const SAVING_DELAY_MS = 400;
 // Successful saves stay visible long enough to notice, then the header returns to its quiet state.
 export const SAVED_CONFIRMATION_MS = 2_000;
 
+/** What the error sheet offers in place of Retry, for a failed write that can never be retried. */
+export interface Recovery {
+  description: string;
+  label: string;
+  run: () => void;
+}
+
 interface PendingWrite {
   write: () => Promise<unknown>;
   onSuccess?: (result: never) => void;
   read: boolean;
   retryable?: () => boolean;
+  recovery?: Recovery;
 }
 
 export interface TrackOptions {
@@ -34,6 +42,8 @@ export interface TrackOptions {
   read?: boolean;
   /** Optional per-attempt gate for retired or conflicted local intents. */
   retryable?: () => boolean;
+  /** Offered when `retryable` says no, so the person is never left with a Retry that does nothing. */
+  recovery?: Recovery;
 }
 
 interface SaveStatusApi {
@@ -51,6 +61,8 @@ interface SaveStatusApi {
   lastSavedAt: Date | null;
   /** Re-run the last FAILED write only. A newer successful write clears it, so stale writes never replay. */
   retry: () => void;
+  /** The way out of the failed write on hold when it can't be retried; null when Retry applies. */
+  recovery: () => Recovery | null;
   /** Drop this write if it is the failed one on hold, so Retry never replays it. Does nothing while a write is in flight. */
   discard: (write: () => Promise<unknown>) => void;
   /** True while a non-read write is in flight, including the short delay before `status` becomes "saving". */
@@ -174,6 +186,7 @@ export function SaveStatusProvider({ children }: { children: ReactNode }) {
           onSuccess: onSuccess as PendingWrite["onSuccess"],
           read,
           retryable: options?.retryable,
+          recovery: options?.recovery,
         };
         failed.current = true;
         applyStatus("error");
@@ -189,8 +202,15 @@ export function SaveStatusProvider({ children }: { children: ReactNode }) {
       void track(failedWrite.write, failedWrite.onSuccess as (result: unknown) => void, {
         read: failedWrite.read,
         retryable: failedWrite.retryable,
+        recovery: failedWrite.recovery,
       }).catch(() => {});
   }, [track]);
+
+  const recovery = useCallback(() => {
+    const failedWrite = lastFailed.current;
+    if (!failedWrite || (failedWrite.retryable?.() ?? true)) return null;
+    return failedWrite.recovery ?? null;
+  }, []);
 
   const discard = useCallback(
     (write: () => Promise<unknown>) => {
@@ -203,8 +223,8 @@ export function SaveStatusProvider({ children }: { children: ReactNode }) {
   );
 
   const api = useMemo<SaveStatusApi>(
-    () => ({ status, lastSavedAt, track, retry, discard, pending: hasPending }),
-    [status, lastSavedAt, track, retry, discard, hasPending],
+    () => ({ status, lastSavedAt, track, retry, recovery, discard, pending: hasPending }),
+    [status, lastSavedAt, track, retry, recovery, discard, hasPending],
   );
 
   // While a change is unsaved, leaving the page asks first (design's #31).
@@ -233,16 +253,17 @@ export function SaveStatusProvider({ children }: { children: ReactNode }) {
 
 // The top-bar chip, driven by whatever writes are in flight.
 export function ConnectedSaveChip() {
-  const { status, retry } = useSaveStatus();
+  const { status, retry, recovery } = useSaveStatus();
   const [open, setOpen] = useState(false);
   const close = () => setOpen(false);
+  const instead = open ? recovery() : null;
   return (
     <>
       <SaveChip status={status} onOpenError={() => setOpen(true)} />
       <ModalSheet
         open={open && status === "error"}
         title="Couldn’t save"
-        description="Your change is still on screen. Retry to save it."
+        description={instead?.description ?? "Your change is still on screen. Retry to save it."}
         onClose={close}
         actions={
           <>
@@ -252,10 +273,11 @@ export function ConnectedSaveChip() {
             <Button
               onClick={() => {
                 close();
-                retry();
+                if (instead) instead.run();
+                else retry();
               }}
             >
-              Retry
+              {instead?.label ?? "Retry"}
             </Button>
           </>
         }

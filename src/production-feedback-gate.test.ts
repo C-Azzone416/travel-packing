@@ -1,5 +1,5 @@
-// The dark Production feedback gate (build side). Production compiles feedback in only for VERCEL_ENV=production AND an explicit
-// FEEDBACK_PRODUCTION_BUILD=1 in the build process; nothing sets it yet. Screenshot capture stays out of every Production build.
+// The Production feedback gate (build side). Production compiles feedback in only for VERCEL_ENV=production AND an explicit
+// FEEDBACK_PRODUCTION_BUILD=1 in the build process, which the Production deploy sets. Screenshot capture stays out of every Production build.
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { FEEDBACK_ORIGIN } from "@/security/headers";
 import {

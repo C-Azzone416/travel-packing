@@ -645,6 +645,23 @@ describe("Settings section: disconnect and unsent reports", () => {
     expect(await screen.findByText("Unsent reports deleted from this device.")).toBeTruthy();
   });
 
+  it("drops the delete question once the waiting reports have sent", async () => {
+    const h = harness(connectedState);
+    mount(h);
+    await waitFor(() => expect(h.outbox.box.subscribe).toHaveBeenCalled());
+    h.outbox.status({ items: 1 });
+    const user = userEvent.setup();
+    await user.click(await screen.findByRole("button", { name: "Delete unsent reports" }));
+    await h.outbox.status({ items: 0 });
+    expect(screen.queryByText(/Delete 0 unsent reports/)).toBeNull();
+    expect(screen.queryByRole("group", { name: "Delete unsent reports" })).toBeNull();
+    expect(screen.getByRole("button", { name: "Disconnect" })).toBeTruthy();
+    // A later report does not bring the old question back.
+    await h.outbox.status({ items: 1 });
+    expect(screen.queryByRole("group", { name: "Delete unsent reports" })).toBeNull();
+    expect(h.outbox.box.clear).not.toHaveBeenCalled();
+  });
+
   it.each([
     [
       "kept",

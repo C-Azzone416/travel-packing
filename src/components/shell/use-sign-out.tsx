@@ -1,5 +1,6 @@
 "use client";
 
+import { unstable_rethrow } from "next/navigation";
 import { useCallback, useState, type ReactNode } from "react";
 import {
   unsentCount,
@@ -25,8 +26,16 @@ export function useSignOut(signOut: (() => Promise<void>) | undefined): SignOut 
   const { outbox } = useFeedbackAccess();
   const [warning, setWarning] = useState(false);
   const run = useCallback(async () => {
-    await clearFeedback();
-    await signOut?.();
+    const resumeFeedback = await clearFeedback();
+    try {
+      await signOut?.();
+    } catch (error) {
+      // A redirect also arrives as a rejection: that is the sign-out succeeding.
+      unstable_rethrow(error);
+      // Still signed in, so feedback must go on working without a reload.
+      resumeFeedback?.();
+      throw error;
+    }
   }, [clearFeedback, signOut]);
   const hasUnsent = outbox.state === "available" && unsentCount(outbox) > 0;
   const action = useCallback(async () => {

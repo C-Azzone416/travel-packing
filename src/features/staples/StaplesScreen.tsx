@@ -161,7 +161,18 @@ export function StaplesScreen({
             toast.show(`${next.name} saved for future trips.`);
           }
         },
-        { retryable: () => !op.retired && op.phase === "failed" },
+        {
+          retryable: () => !op.retired && op.phase === "failed",
+          recovery: {
+            description:
+              "This staple changed somewhere else, so it can’t be retried. Reload to get the latest. Your change will be discarded.",
+            label: "Reload and discard change",
+            run: () => {
+              discard(write);
+              if (operations.current[next.id] === op) void reload(next.id);
+            },
+          },
+        },
       ).catch(() => {});
     };
     operations.current[next.id] = op;
@@ -325,7 +336,7 @@ export function StaplesScreen({
       if (!op && staple.revision) return null;
       const phase = op?.phase ?? "conflict";
       return (
-        <div role="status" aria-label={`Save ${staple.name}`}>
+        <div className={styles.recovery} role="status" aria-label={`Save ${staple.name}`}>
           <p>
             {phase === "pending"
               ? "Saving…"
@@ -474,6 +485,10 @@ export function StaplesScreen({
                     <ul className={styles.list}>
                       {inCube.map((staple) => {
                         const row = rowFor.get(staple.id);
+                        const phase = operations.current[staple.id]?.phase;
+                        // A closed row that did not save says so itself; an open one says it in its editor.
+                        const unsaved =
+                          openId !== staple.id && phase !== undefined && phase !== "pending";
                         return (
                           <StapleRow
                             key={staple.id}
@@ -488,6 +503,7 @@ export function StaplesScreen({
                               rowButtons.current[staple.id] = node;
                             }}
                             editor={<StapleInlineEditor {...controls(staple)} />}
+                            notice={unsaved ? controls(staple).recovery : null}
                           />
                         );
                       })}

@@ -1,5 +1,6 @@
 "use client";
 
+import { unstable_rethrow } from "next/navigation";
 import { useEffect, useRef, useState } from "react";
 import { Button } from "@/components/ui/Button";
 import { ModalSheet } from "@/components/ui/ModalSheet";
@@ -27,12 +28,26 @@ const reportsText = (n: number) =>
     ? "1 report hasn’t sent yet. Signing out deletes it from this device."
     : `${n} reports haven’t sent yet. Signing out deletes them from this device.`;
 
+/** A redirect arrives as a rejection, and is the sign-out succeeding. */
+function isRedirect(error: unknown): boolean {
+  try {
+    unstable_rethrow(error);
+    return false;
+  } catch {
+    return true;
+  }
+}
+
 export function SignOutGuardSheet({ open, onStay, signOutNow }: SignOutGuardSheetProps) {
   const fb = useFeedbackAccess();
   const [phase, setPhase] = useState<Phase>("idle");
   /** What the last Send now came to when it did not finish the job: `tap` counts the failures in a row (it also re-keys the message). */
   const [outcome, setOutcome] = useState<{ attempted: boolean; tap: number } | null>(null);
   const failed = outcome !== null;
+  /** The sign-out itself failed. */
+  const [stranded, setStranded] = useState(false);
+  /** A sign-out was tried with reports unsent. Kept until "Stay signed in": an empty outbox after that does not mean they were sent. */
+  const [dropped, setDropped] = useState(false);
   const tryAgain = useRef<HTMLButtonElement>(null);
   const stay = useRef<HTMLButtonElement>(null);
 
@@ -42,7 +57,7 @@ export function SignOutGuardSheet({ open, onStay, signOutNow }: SignOutGuardShee
   // Reports the person asked to delete are never sent, so there is nothing to offer but leaving (which deletes them) or staying.
   const deleting = fb.deleteFailure !== null;
   const canSend = !offline && connected && !deleting;
-  const allSent = phase === "idle" && unsent === 0;
+  const allSent = unsent === 0 && (phase === "idle" || dropped);
   const busy = phase !== "idle";
 
   // The busy button kept focus (aria-disabled), so after a partial failure Try again takes it back. If Send now vanishes (the
@@ -55,10 +70,14 @@ export function SignOutGuardSheet({ open, onStay, signOutNow }: SignOutGuardShee
   }, [open, phase, failed, canSend]);
 
   async function leave() {
+    setStranded(false);
     try {
       await signOutNow();
-    } catch {
+    } catch (error) {
       setPhase("idle");
+      if (isRedirect(error)) return;
+      setOutcome(null);
+      setStranded(true);
     }
   }
 
@@ -83,12 +102,15 @@ export function SignOutGuardSheet({ open, onStay, signOutNow }: SignOutGuardShee
   async function signOutAnyway() {
     if (busy) return;
     setPhase("leaving");
+    if (unsent > 0) setDropped(true);
     await leave();
   }
 
   function stayNow() {
     if (busy) return;
     setOutcome(null);
+    setStranded(false);
+    setDropped(false);
     onStay();
   }
 
@@ -107,7 +129,7 @@ export function SignOutGuardSheet({ open, onStay, signOutNow }: SignOutGuardShee
       actions={
         <>
           <Button variant={allSent ? "primary" : "danger"} {...dim} onClick={signOutAnyway}>
-            {allSent ? "Sign out" : phase === "leaving" ? "Signing out…" : "Sign out anyway"}
+            {phase === "leaving" ? "Signing out…" : allSent ? "Sign out" : "Sign out anyway"}
           </Button>
           <Button
             ref={stay}
@@ -132,7 +154,10 @@ export function SignOutGuardSheet({ open, onStay, signOutNow }: SignOutGuardShee
       }
     >
       <div className="sign-out-guard">
-        <p>{allSent ? "Everything has sent. You can sign out." : reportsText(unsent)}</p>
+        {/* After a failed sign-out an empty outbox does not mean anything was sent. */}
+        {allSent && dropped ? null : (
+          <p>{allSent ? "Everything has sent. You can sign out." : reportsText(unsent)}</p>
+        )}
         {allSent ? null : (
           <p className="tiny muted">Reports saved on your other devices aren’t affected.</p>
         )}
@@ -150,6 +175,14 @@ export function SignOutGuardSheet({ open, onStay, signOutNow }: SignOutGuardShee
           {status}
         </p>
         <div role="alert">
+          {stranded ? (
+            <p className="auth-error">
+              <span aria-hidden="true">⚠ </span>
+              {dropped
+                ? "We couldn’t sign you out. Reports that hadn’t sent weren’t delivered, and may already be deleted from this device."
+                : "We couldn’t sign you out. Try again."}
+            </p>
+          ) : null}
           {outcome && !allSent ? (
             outcome.attempted ? (
               <p key={outcome.tap} className="auth-error">

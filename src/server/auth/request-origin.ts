@@ -13,7 +13,7 @@ export const PREVIEW_ORIGIN = "https://travel-packing-preview.vercel.app";
 
 /**
  * The one public Production address (the workflow's PRODUCTION_ALIAS holds the same host; a test keeps the two equal). Feedback in
- * a flagged Production build (FEEDBACK_PRODUCTION_BUILD, off unless the deploy sets it) answers only this exact origin.
+ * a flagged Production build (FEEDBACK_PRODUCTION_BUILD, which the Production deploy sets) answers only this exact origin.
  */
 export const PRODUCTION_ORIGIN = "https://packed-smart.vercel.app";
 

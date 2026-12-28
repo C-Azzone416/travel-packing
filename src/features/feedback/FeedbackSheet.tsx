@@ -27,7 +27,7 @@ export interface TakenScreenshot {
 
 export { SCREENSHOT_SEND_LIMIT_BYTES };
 
-type Problem = "full" | "unavailable" | "uncertain" | null;
+type Problem = "full" | "unsupported" | "closed" | "unavailable" | "uncertain" | null;
 
 // Exact strings from design's #129 section 4. Apostrophes are typographic, like the rest of the app.
 export const COPY = {
@@ -60,6 +60,9 @@ export const COPY = {
   full: "Feedback is full: 10 reports are waiting to send from this device. Connect to the internet so they can send, then try again.",
   unavailable:
     "We couldn’t save this on your device. Storage is full or unavailable, so nothing was saved. Free up space and press Send again.",
+  unsupported: "This browser can’t keep reports on the device, so feedback can’t be saved here.",
+  closed:
+    "We couldn’t save this, so nothing was saved. Copy your notes, reload the page, then send again.",
   uncertain: "We couldn’t confirm it was saved. Press Send again. It won’t be duplicated.",
   // Some browsers (and private windows) cannot keep a picture on the device even when they can keep text.
   tryWithoutScreenshot:
@@ -82,6 +85,8 @@ type ShotProblem = { kind: "marks" | "alone"; bytes: number } | { kind: "failed"
 
 const PROBLEM_TEXT: Record<Exclude<Problem, null>, string> = {
   full: COPY.full,
+  unsupported: COPY.unsupported,
+  closed: COPY.closed,
   unavailable: COPY.unavailable,
   uncertain: COPY.uncertain,
 };
@@ -313,7 +318,7 @@ export function FeedbackSheet({
               {problem === "unavailable" && include && taken ? (
                 <p className="tiny muted">{COPY.tryWithoutScreenshot}</p>
               ) : null}
-              {problem === "unavailable" ? (
+              {problem === "unavailable" || problem === "unsupported" || problem === "closed" ? (
                 <Button variant="ghost" small onClick={copyNotes}>
                   {copied ? "Copied" : "Copy my notes"}
                 </Button>

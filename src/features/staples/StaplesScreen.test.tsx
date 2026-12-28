@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import { useEffect } from "react";
 import { useSaveStatus } from "@/components/shell/SaveStatus";
 import { SYNTHETIC_STAPLES } from "@/domain/calc/staples";
@@ -1344,23 +1345,27 @@ describe("row recovery fault injection", () => {
     await loaded();
     await open(user);
     await user.click(screen.getByRole("button", { name: /^More / }));
-    await screen.findByRole("button", { name: "Retry save" });
+    await within(rowFor("sleepwear")).findByRole("button", { name: "Retry save" });
     await user.keyboard("{Escape}");
-    await open(user, "socks");
+    const first = await open(user, "socks");
     await user.click(screen.getByRole("button", { name: /^More / }));
-    await screen.findByRole("button", { name: "Retry save" });
+    await within(first).findByRole("button", { name: "Retry save" });
     await user.keyboard("{Escape}");
     await open(user);
     const stored = source.staplesSnapshot().find((row) => row.id === "sleepwear")!;
     await source.upsertStaple({ ...stored, qty: 7 }, stored.revision!);
-    await user.click(screen.getByRole("button", { name: "Reload and discard change" }));
-    let retry = await screen.findByRole("button", { name: "Try reload again" });
+    await user.click(
+      within(rowFor("sleepwear")).getByRole("button", { name: "Reload and discard change" }),
+    );
+    let retry = await within(rowFor("sleepwear")).findByRole("button", {
+      name: "Try reload again",
+    });
     expect(retry.matches(":disabled")).toBe(false);
     assertLocked(screen.getByRole("group", { name: "Edit Sleepwear" }), true);
     expect(rowText("sleepwear")).toContain("2 per trip");
-    expect(screen.queryByRole("button", { name: "Retry save" })).toBeNull();
+    expect(within(rowFor("sleepwear")).queryByRole("button", { name: "Retry save" })).toBeNull();
     await user.click(retry);
-    retry = await screen.findByRole("button", { name: "Try reload again" });
+    retry = await within(rowFor("sleepwear")).findByRole("button", { name: "Try reload again" });
     assertLocked(screen.getByRole("group", { name: "Edit Sleepwear" }), true);
     expect(rowText("sleepwear")).toContain("2 per trip");
     await user.click(retry);
@@ -1586,4 +1591,49 @@ describe("failed removal recovery", () => {
     expect(tokens[2]).toEqual(before.find((row) => row.id === original.id)!.revision);
     expect(tokens[2]).not.toEqual(tokens[0]);
   });
+});
+
+describe("a conflict with another tab", () => {
+  async function conflicted(laptop: boolean) {
+    const app = setup({ laptop });
+    await loaded();
+    const original = app.source.staplesSnapshot().find((row) => row.id === "sleepwear")!;
+    await app.source.upsertStaple({ ...original, qty: 9 }, original.revision!);
+    await app.user.click(within(rowFor("sleepwear")).getAllByRole("button")[0]);
+    await app.user.click(screen.getByRole("button", { name: /^More / }));
+    await screen.findByText("This staple changed. Reload to review it.");
+    await app.user.keyboard("{Escape}");
+    return app;
+  }
+
+  it.each([true, false])("says so on the closed row (laptop: %s)", async (laptop) => {
+    await conflicted(laptop);
+    const row = rowFor("sleepwear");
+    expect(within(row).getByText("This staple changed. Reload to review it.")).toBeTruthy();
+    expect(within(row).getByRole("button", { name: "Reload and discard change" })).toBeTruthy();
+  });
+
+  it.each([true, false])(
+    "offers a reload from the header instead of a dead Retry (laptop: %s)",
+    async (laptop) => {
+      const { user } = await conflicted(laptop);
+      await user.click(screen.getByRole("button", { name: /not saved/i }));
+      const sheet = screen.getByRole("dialog", { name: "Couldn’t save" });
+      expect(within(sheet).queryByRole("button", { name: "Retry" })).toBeNull();
+      expect(within(sheet).getByText(/changed somewhere else/)).toBeTruthy();
+      await user.click(within(sheet).getByRole("button", { name: "Reload and discard change" }));
+      await waitFor(() => expect(rowText("sleepwear")).toContain("9 per trip"));
+      expect(within(rowFor("sleepwear")).queryByText(/This staple changed/)).toBeNull();
+      expect(screen.queryByRole("button", { name: /not saved/i })).toBeNull();
+    },
+  );
+});
+
+it("gives the recovery buttons the app's 44px target and a styled shape", () => {
+  const css = readFileSync("src/features/staples/Staples.module.css", "utf8");
+  const rule = /\.recovery button \{([^}]*)\}/.exec(css)![1];
+  expect(rule).toContain("min-height: 44px");
+  expect(rule).toContain("border-radius: 999px");
+  // Ink on paper passes contrast in every scheme; the accent does not.
+  expect(/\.recovery p \{([^}]*)\}/.exec(css)![1]).toContain("color: var(--ink)");
 });

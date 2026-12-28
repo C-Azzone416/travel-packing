@@ -131,6 +131,8 @@ export function FeedbackSettings() {
           : null;
   const expiry = connected ? expiryText(status?.expiresAt ?? null) : null;
   const unsent = unsentCount(outbox);
+  // The reports can send while the question is open: then there is nothing left to ask about.
+  if (confirmingClear && unsent === 0) setConfirmingClear(false);
 
   async function submit(event: React.FormEvent) {
     event.preventDefault();
