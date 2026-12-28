@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import { redirect } from "next/navigation";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { Nav } from "@/components/shell/Nav";
 import { SaveStatusProvider } from "@/components/shell/SaveStatus";
@@ -16,7 +17,10 @@ import {
 } from "./FeedbackAccess";
 import { REPEAT_FEEDBACK_MS } from "./SignOutGuardSheet";
 
-vi.mock("next/navigation", () => ({ usePathname: () => "/trips" }));
+vi.mock("next/navigation", async (actual) => ({
+  ...(await actual<typeof import("next/navigation")>()),
+  usePathname: () => "/trips",
+}));
 
 type Entry = "nav" | "settings";
 
@@ -137,6 +141,30 @@ describe.each<Entry>(["nav", "settings"])("sign-out warning from %s", (entry) =>
     await waitFor(() => expect(t.signOut).toHaveBeenCalledTimes(1));
     expect(screen.queryByRole("dialog")).toBeNull();
     expect(t.order).toEqual(["clear", "signOut"]);
+  });
+
+  it("says the sign-out failed, and never that deleted reports were sent", async () => {
+    const t = await setup({ entry, unsent: 1 });
+    t.signOut.mockRejectedValueOnce(new Error("network"));
+    await t.user.click(signOutButton());
+    await t.user.click(await screen.findByRole("button", { name: "Sign out anyway" }));
+    await t.outbox.status({ items: 0 });
+    expect(
+      await screen.findByText(/We couldn’t sign you out\. Reports that hadn’t sent/),
+    ).toBeTruthy();
+    expect(screen.queryByText(/Everything has sent/)).toBeNull();
+    await t.user.click(screen.getByRole("button", { name: "Stay signed in" }));
+    expect(screen.queryByText(/couldn’t sign you out/)).toBeNull();
+  });
+
+  it("says nothing failed when the sign-out redirects", async () => {
+    const t = await setup({ entry, unsent: 1 });
+    t.signOut.mockImplementationOnce(async () => redirect("/sign-in"));
+    await t.user.click(signOutButton());
+    await t.user.click(await screen.findByRole("button", { name: "Sign out anyway" }));
+    await waitFor(() => expect(t.signOut).toHaveBeenCalled());
+    await waitFor(() => expect(screen.queryByRole("button", { name: "Signing out…" })).toBeNull());
+    expect(screen.queryByText(/couldn’t sign you out/)).toBeNull();
   });
 
   it("with storage unavailable signs out in one tap", async () => {

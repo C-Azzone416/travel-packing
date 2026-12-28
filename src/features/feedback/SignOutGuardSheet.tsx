@@ -1,5 +1,6 @@
 "use client";
 
+import { unstable_rethrow } from "next/navigation";
 import { useEffect, useRef, useState } from "react";
 import { Button } from "@/components/ui/Button";
 import { ModalSheet } from "@/components/ui/ModalSheet";
@@ -27,12 +28,24 @@ const reportsText = (n: number) =>
     ? "1 report hasn’t sent yet. Signing out deletes it from this device."
     : `${n} reports haven’t sent yet. Signing out deletes them from this device.`;
 
+/** A redirect arrives as a rejection, and is the sign-out succeeding. */
+function isRedirect(error: unknown): boolean {
+  try {
+    unstable_rethrow(error);
+    return false;
+  } catch {
+    return true;
+  }
+}
+
 export function SignOutGuardSheet({ open, onStay, signOutNow }: SignOutGuardSheetProps) {
   const fb = useFeedbackAccess();
   const [phase, setPhase] = useState<Phase>("idle");
   /** What the last Send now came to when it did not finish the job: `tap` counts the failures in a row (it also re-keys the message). */
   const [outcome, setOutcome] = useState<{ attempted: boolean; tap: number } | null>(null);
   const failed = outcome !== null;
+  /** The sign-out itself failed. `dropped`: reports were still unsent when it was tried. */
+  const [stranded, setStranded] = useState<{ dropped: boolean } | null>(null);
   const tryAgain = useRef<HTMLButtonElement>(null);
   const stay = useRef<HTMLButtonElement>(null);
 
@@ -54,11 +67,15 @@ export function SignOutGuardSheet({ open, onStay, signOutNow }: SignOutGuardShee
     } else stay.current?.focus();
   }, [open, phase, failed, canSend]);
 
-  async function leave() {
+  async function leave(dropped: boolean) {
+    setStranded(null);
     try {
       await signOutNow();
-    } catch {
+    } catch (error) {
       setPhase("idle");
+      if (isRedirect(error)) return;
+      setOutcome(null);
+      setStranded({ dropped });
     }
   }
 
@@ -73,7 +90,7 @@ export function SignOutGuardSheet({ open, onStay, signOutNow }: SignOutGuardShee
     ]);
     if (result.remaining === 0) {
       setPhase("sent");
-      await leave();
+      await leave(false);
       return;
     }
     setOutcome({ attempted: result.attempted, tap: taps + 1 });
@@ -83,12 +100,13 @@ export function SignOutGuardSheet({ open, onStay, signOutNow }: SignOutGuardShee
   async function signOutAnyway() {
     if (busy) return;
     setPhase("leaving");
-    await leave();
+    await leave(unsent > 0);
   }
 
   function stayNow() {
     if (busy) return;
     setOutcome(null);
+    setStranded(null);
     onStay();
   }
 
@@ -132,7 +150,10 @@ export function SignOutGuardSheet({ open, onStay, signOutNow }: SignOutGuardShee
       }
     >
       <div className="sign-out-guard">
-        <p>{allSent ? "Everything has sent. You can sign out." : reportsText(unsent)}</p>
+        {/* After a failed sign-out an empty outbox does not mean anything was sent. */}
+        {allSent && stranded?.dropped ? null : (
+          <p>{allSent ? "Everything has sent. You can sign out." : reportsText(unsent)}</p>
+        )}
         {allSent ? null : (
           <p className="tiny muted">Reports saved on your other devices aren’t affected.</p>
         )}
@@ -150,6 +171,14 @@ export function SignOutGuardSheet({ open, onStay, signOutNow }: SignOutGuardShee
           {status}
         </p>
         <div role="alert">
+          {stranded ? (
+            <p className="auth-error">
+              <span aria-hidden="true">⚠ </span>
+              {stranded.dropped
+                ? "We couldn’t sign you out. Reports that hadn’t sent weren’t delivered, and may already be deleted from this device."
+                : "We couldn’t sign you out. Try again."}
+            </p>
+          ) : null}
           {outcome && !allSent ? (
             outcome.attempted ? (
               <p key={outcome.tap} className="auth-error">

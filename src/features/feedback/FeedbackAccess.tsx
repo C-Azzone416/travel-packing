@@ -27,7 +27,7 @@ import {
   feedbackRuntimeEnabled,
 } from "./availability";
 import { feedbackBuildSha } from "./build-sha";
-import { registerAccountClosureFeedbackCleanup } from "./account-closure-cleanup";
+import { closureCount, registerAccountClosureFeedbackCleanup } from "./account-closure-cleanup";
 import { captureBlocked, type reportContext } from "./capture-policy";
 import { createProxySend, REPORTS_PATH } from "./delivery";
 import {
@@ -124,7 +124,7 @@ export interface FeedbackAccessValue {
   clearUnsent: () => Promise<DeleteOutcome>;
   /**
    * Sign-out: stops delivery and deletes this account's unsent notes and screenshots from this device. The server enrollment stays.
-   * Resolves with `resume`, for a sign-out that then fails: it opens the outbox again, unless the server says the session ended.
+   * Resolves with `resume`, for a sign-out that then fails: it opens the outbox again only if the server names the same account.
    */
   clearLocal: () => Promise<void | (() => void)>;
   /**
@@ -358,6 +358,8 @@ function EnabledFeedbackAccessProvider({
   const left = useRef(false);
   /** Sign-outs started here, so only the latest one may be undone. */
   const departures = useRef(0);
+  /** The account the last sign-out here was for, should it be tried again while nothing is open. */
+  const departed = useRef<string | null>(null);
   /** The account whose delete could not even be stored at a sign-out that failed: its reopened outbox sends nothing. */
   const held = useRef<string | null>(null);
   /** Counts the outbox reopenings after a failed sign-out. */
@@ -544,6 +546,7 @@ function EnabledFeedbackAccessProvider({
       channel.onmessage = (event) => {
         const [what, key] = String(event.data).split(" ");
         if (what !== "deleting" && what !== "failed" && what !== "deleted") {
+          departures.current++;
           ending.current = { key: knownKey.current, until: Date.now() + ACCOUNT_ENDING_MS };
           recheck();
           return;
@@ -633,6 +636,8 @@ function EnabledFeedbackAccessProvider({
   useEffect(() => {
     if (!outboxKey) return;
     let cancelled = false;
+    const closed = closureCount();
+    const gone = () => cancelled || left.current || closureCount() !== closed;
     let unregisterAccountClosureCleanup: () => void = () => undefined;
     let box: Outbox | null = null;
     let unsubscribe: (() => void) | undefined;
@@ -655,7 +660,7 @@ function EnabledFeedbackAccessProvider({
     void (async () => {
       const factory = idbRef.current;
       if (factory) await sweepOtherAccounts(factory, outboxKey).catch(() => undefined);
-      if (cancelled || left.current) return;
+      if (gone()) return;
       const created = await createOutbox({
         outboxKey,
         send: sendFor(outboxKey),
@@ -664,7 +669,7 @@ function EnabledFeedbackAccessProvider({
         },
         events: entry.events,
       }).catch(() => null);
-      if (cancelled || left.current) {
+      if (gone()) {
         created?.stop();
         return;
       }
@@ -838,9 +843,12 @@ function EnabledFeedbackAccessProvider({
     const entry = boxRef.current;
     // The outbox may still be opening, or the page may never have heard who is signed in. Then it is every account's kept here: this
     // browser's one session is ending, and what is left would otherwise go out when that account next signs in.
-    const known = entry?.key ?? knownKey.current;
+    const known = entry?.key ?? knownKey.current ?? departed.current;
+    departed.current = known;
     left.current = true;
     const departure = ++departures.current;
+    const closed = closureCount();
+    const overtaken = () => departures.current !== departure || closureCount() !== closed;
     // Nothing in the clear may stop sign-out (#325 S1): none of this throws, and the work below never rejects.
     forget();
     boxRef.current = null;
@@ -856,9 +864,11 @@ function EnabledFeedbackAccessProvider({
     tell("account-ended");
     const resume = async () => {
       const unstored = await work;
-      // The failed call may still have ended the session, so the server is asked before anything is opened.
+      // Only an answer naming the account that was signing out reopens anything. No answer, or any other, leaves it closed.
       const session = await readEnrollment(fetchRef.current ?? undefined);
-      if (session.kind === "signed-out" || departures.current !== departure) return;
+      if (session.kind !== "ok" || !known || session.view.outboxKey !== known) return;
+      // A later look, sign-out or closure may have overtaken that answer.
+      if (overtaken() || (knownKey.current ?? known) !== known) return;
       held.current = unstored;
       setFailedDelete(unstored ? { key: unstored, is: "failed" } : null);
       left.current = false;

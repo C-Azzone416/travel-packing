@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import { renderHook } from "@testing-library/react";
+import { redirect } from "next/navigation";
 import { describe, expect, it, vi } from "vitest";
 import { useSignOut } from "./use-sign-out";
 
@@ -25,6 +26,14 @@ describe("useSignOut", () => {
     const { result } = renderHook(() => useSignOut(() => Promise.reject(failure)));
     await expect(result.current.action()).rejects.toBe(failure);
     expect(resume).toHaveBeenCalledTimes(1);
+  });
+
+  it("does not resume when the sign-out redirects", async () => {
+    const resume = vi.fn();
+    feedback.clear.mockResolvedValueOnce(resume);
+    const { result } = renderHook(() => useSignOut(async () => redirect("/sign-in")));
+    await expect(result.current.action()).rejects.toThrow("NEXT_REDIRECT");
+    expect(resume).not.toHaveBeenCalled();
   });
 
   it("leaves feedback closed when the session ends", async () => {

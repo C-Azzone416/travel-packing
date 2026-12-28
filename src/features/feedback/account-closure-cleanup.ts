@@ -18,6 +18,11 @@ let activeCleanup: ActiveCleanup | null = null;
  */
 let closingOutbox: string | null = null;
 
+let closures = 0;
+
+/** How many confirmed closures this page has handled. Work begun before one must not carry on after it. */
+export const closureCount = (): number => closures;
+
 export interface AccountClosureFeedbackCleanupDependencies {
   enabled: () => boolean;
   indexedDB: () => IndexedDbFactory | null;
@@ -61,6 +66,7 @@ export async function clearLocalFeedbackAfterAccountClosure(
   dependencies: AccountClosureFeedbackCleanupDependencies = realDependencies,
 ): Promise<void> {
   if (!dependencies.enabled()) return;
+  closures++;
 
   const closing = closingOutbox;
   closingOutbox = null;

@@ -414,7 +414,7 @@
 .recovery p {
   flex-basis: 100%;
   margin: 0;
-  color: var(--accent);
+  color: var(--ink); /* --accent is under 4.5:1 on the card in every scheme */
   font-size: var(--fs-meta);
   font-weight: 600;
 }

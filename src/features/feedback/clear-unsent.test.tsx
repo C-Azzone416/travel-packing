@@ -466,6 +466,58 @@ describe("a sign-out that fails", () => {
     expect((await app.trySave()).outcome.ok).toBe(false);
   });
 
+  const stays = async (app: Awaited<ReturnType<typeof mount>>) => {
+    await settle();
+    expect(app.outboxes.boxes).toHaveLength(1);
+    expect((await app.trySave()).outcome.ok).toBe(false);
+  };
+
+  it.each([
+    ["cannot be reached", { kind: "network" } as const],
+    ["answers 503", { kind: "status", status: 503 } as const],
+  ])("stays closed when the server %s", async (_name, failure) => {
+    const app = await mount();
+    const resume = await signOutLocally(app);
+    app.server.failNext("status", failure);
+    await act(async () => resume());
+    await stays(app);
+  });
+
+  it("is only for the account that was signing out", async () => {
+    const app = await mount();
+    const resume = await signOutLocally(app);
+    app.server.state.outboxKey = OUTBOX_KEY_B;
+    await act(async () => resume());
+    await stays(app);
+  });
+
+  it.each(["before", "during"])("stays closed after an account closure %s it", async (when) => {
+    const app = await mount();
+    const resume = await signOutLocally(app);
+    const close = () =>
+      clearLocalFeedbackAfterAccountClosure({ enabled: () => true, indexedDB: () => idb.factory });
+    if (when === "before") await act(close);
+    await act(async () => {
+      resume();
+      if (when === "during") await close();
+    });
+    await stays(app);
+  });
+
+  it("a second try clears only the account that was signing out", async () => {
+    const app = await mount();
+    await signOutLocally(app);
+    const other = await openTab({ server: app.server, idb, ready: false });
+    app.server.state.outboxKey = OUTBOX_KEY_B;
+    await act(() => other.api().refresh());
+    await waitFor(() => expect(other.api().outbox.state).toBe("available"));
+    app.server.failNext("reports", { kind: "network" });
+    const id = await other.save();
+    await settle();
+    await signOutLocally(app);
+    expect(queuedIds(idb, OUTBOX_KEY_B)).toEqual([id]);
+  });
+
   it("an earlier sign-out's resume does not undo a later one", async () => {
     const app = await mount();
     const first = await signOutLocally(app);

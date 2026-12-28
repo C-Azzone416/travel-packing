@@ -1634,4 +1634,6 @@ it("gives the recovery buttons the app's 44px target and a styled shape", () => 
   const rule = /\.recovery button \{([^}]*)\}/.exec(css)![1];
   expect(rule).toContain("min-height: 44px");
   expect(rule).toContain("border-radius: 999px");
+  // Ink on paper passes contrast in every scheme; the accent does not.
+  expect(/\.recovery p \{([^}]*)\}/.exec(css)![1]).toContain("color: var(--ink)");
 });
