@@ -7,7 +7,20 @@
     "vercel": "64.5.0"
   },
   "overrides": {
-    "tar": "7.5.24",
+    "@mapbox/node-pre-gyp": {
+      "tar": "8.2.2"
+    },
+    "@vercel/fun": "1.4.1",
+    "@vercel/container": "npm:@vercel/error-utils@2.2.1",
+    "@vercel/go": "npm:@vercel/error-utils@2.2.1",
+    "@vercel/vc-native-darwin-arm64": "npm:@vercel/error-utils@2.2.1",
+    "@vercel/vc-native-darwin-x64": "npm:@vercel/error-utils@2.2.1",
+    "@vercel/vc-native-linux-arm64": "npm:@vercel/error-utils@2.2.1",
+    "@vercel/vc-native-linux-arm64-musl": "npm:@vercel/error-utils@2.2.1",
+    "@vercel/vc-native-linux-x64": "npm:@vercel/error-utils@2.2.1",
+    "@vercel/vc-native-linux-x64-musl": "npm:@vercel/error-utils@2.2.1",
+    "@vercel/vc-native-win32-arm64": "npm:@vercel/error-utils@2.2.1",
+    "@vercel/vc-native-win32-x64": "npm:@vercel/error-utils@2.2.1",
     "js-yaml": "^4.3.2",
     "minimatch@^10": "11.0.28",
     "path-to-regexp@^6": "6.3.0",

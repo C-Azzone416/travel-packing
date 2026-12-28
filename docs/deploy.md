@@ -62,7 +62,7 @@ reviewed credential-isolation design; otherwise it will fail closed because depe
    header or the bypass secret), which tells a Vercel platform error from the app's own answer. **Production:** see
    [Staged Production release](#staged-production-release).
 
-The Vercel CLI is installed from its own lockfile, `tools/vercel-cli` (the exact version, every transitive and its integrity hash; `npm ci --prefix tools/vercel-cli --ignore-scripts`, then on the PATH; never a global install or `npx`), and `VERCEL_CLI_VERSION` in the workflow must equal the locked version: see [tools/vercel-cli/README.md](../tools/vercel-cli/README.md) for how to upgrade it. `@neondatabase/auth` is pinned to an exact
+The Vercel CLI is installed from its own lockfile, `tools/vercel-cli` (the exact version, every transitive and its integrity hash; `npm ci --prefix tools/vercel-cli --ignore-scripts`, then hardened with `node tools/vercel-cli/harden.mjs`, then on the PATH; never a global install or `npx`), and `VERCEL_CLI_VERSION` in the workflow must equal the locked version: see [tools/vercel-cli/README.md](../tools/vercel-cli/README.md) for how to upgrade it. `@neondatabase/auth` is pinned to an exact
 version in `package.json`. Bump either in a PR.
 
 The deploy workflow holds no package credential and restores no npm cache. **Preview and Production** install the same way,
