@@ -291,9 +291,9 @@ jobs:
       - name: Scan the webpack client bundle
         run: npm run check:client-bundle
 
-      # What the Production deploy will build once it sets FEEDBACK_PRODUCTION_BUILD=1 (the deploy does not yet): the same build with
-      # that flag. It must contain the feedback feature (positive check) and still no capture, e2e-only module or server-only code in the
-      # browser files. Both bundlers. The unflagged builds above stay: unflagged Production must remain feedback-free.
+      # What the Production deploy builds (it sets FEEDBACK_PRODUCTION_BUILD=1): the same build with that flag. It must contain the
+      # feedback feature (positive check) and still no capture, e2e-only module or server-only code in the browser files. Both
+      # bundlers. The unflagged builds above stay: unflagged Production must remain feedback-free.
       - name: Build with feedback switched on (Turbopack)
         run: npm run build:production-feedback
 

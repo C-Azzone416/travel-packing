@@ -48,6 +48,8 @@ export interface StapleRowProps {
   onToggle: () => void;
   /** The inline editor, rendered under the row while it is open (laptop only). */
   editor?: ReactNode;
+  /** Shown under a closed row whose change did not save, with the ways to recover it. */
+  notice?: ReactNode;
   buttonRef?: (node: HTMLButtonElement | null) => void;
 }
 
@@ -60,6 +62,7 @@ export function StapleRow({
   open,
   onToggle,
   editor,
+  notice,
   buttonRef,
 }: StapleRowProps) {
   const scaled = scalesWithTrip(staple);
@@ -91,6 +94,7 @@ export function StapleRow({
         ) : null}
       </button>
       {open && laptop ? editor : null}
+      {notice}
     </li>
   );
 }

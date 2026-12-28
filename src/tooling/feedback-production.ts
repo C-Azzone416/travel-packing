@@ -1,4 +1,4 @@
-// The explicit, repo-controlled switch for Production feedback (dark until the deploy workflow sets it; this change does not).
+// The explicit, repo-controlled switch for Production feedback. The Production deploy workflow sets it.
 // A Production build compiles feedback in only when VERCEL_ENV is production AND FEEDBACK_PRODUCTION_BUILD is exactly 1 in the
 // build process's own environment. The flag is never read from a deployment setting: check-deploy-env refuses it, and its baked
 // public twin, in the pulled Vercel environment (deploy-env.ts), so Vercel configuration can neither enable nor fake it.

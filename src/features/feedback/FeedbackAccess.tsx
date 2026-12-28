@@ -82,7 +82,7 @@ export interface OutboxView {
 /** What saving a reviewed report on this device came to (design's #129 section 4.1). */
 export type SaveOutcome =
   | { ok: true; id: string }
-  | { ok: false; reason: "full" | "unavailable" | "uncertain" | "cancelled" };
+  | { ok: false; reason: "full" | "unsupported" | "unavailable" | "uncertain" | "cancelled" };
 
 export type ReportContext = ReturnType<typeof reportContext>;
 
@@ -122,8 +122,11 @@ export interface FeedbackAccessValue {
    * anything else delivery stays off and `deleteFailure` is set until a repeat succeeds. Sign-out does its own; this is Settings'.
    */
   clearUnsent: () => Promise<DeleteOutcome>;
-  /** Sign-out: stops delivery and deletes this account's unsent notes and screenshots from this device. The server enrollment stays. */
-  clearLocal: () => Promise<void>;
+  /**
+   * Sign-out: stops delivery and deletes this account's unsent notes and screenshots from this device. The server enrollment stays.
+   * Resolves with `resume`, for a sign-out that then fails: it opens the outbox again, unless the server says the session ended.
+   */
+  clearLocal: () => Promise<void | (() => void)>;
   /**
    * "Send now" for the sign-out warning (#325): wakes the SDK's own delivery (it still honours each report's saved retry time, so
    * nothing is re-implemented here) and resolves with how many reports are still on this device (`unsentCount`) and whether any send was attempted. Capped at 15 s;
@@ -178,7 +181,7 @@ export function useFeedbackAccess(): FeedbackAccessValue {
 }
 
 /** For the Sign out button: clear this account's unsent feedback from the device first. A no-op where feedback is not built in. */
-export function useFeedbackSignOut(): () => Promise<void> {
+export function useFeedbackSignOut(): FeedbackAccessValue["clearLocal"] {
   return useContext(FeedbackAccessContext).clearLocal;
 }
 
@@ -353,6 +356,12 @@ function EnabledFeedbackAccessProvider({
   const ending = useRef<{ key: string | null; until: number } | null>(null);
   /** This page has signed out or closed the account: it opens no outbox any more. */
   const left = useRef(false);
+  /** Sign-outs started here, so only the latest one may be undone. */
+  const departures = useRef(0);
+  /** The account whose delete could not even be stored at a sign-out that failed: its reopened outbox sends nothing. */
+  const held = useRef<string | null>(null);
+  /** Counts the outbox reopenings after a failed sign-out. */
+  const [reopened, setReopened] = useState(0);
   const boxRef = useRef<MountedOutbox | null>(null);
   const receipts = useRef(new Set<(id: string) => void>());
   const channelRef = useRef<AccountChannel | null>(null);
@@ -566,6 +575,7 @@ function EnabledFeedbackAccessProvider({
         const outcome = await box[how](() => tell(`deleting ${key}`));
         entry.deleting = undefined;
         entry.blocked = outcome !== "deleted";
+        if (outcome === "deleted") held.current = null;
         setFailedDelete(outcome === "deleted" ? null : { key, is: outcome });
         if (outcome === "deleted" || outcome === "failed") tell(`${outcome} ${key}`);
         return outcome;
@@ -582,7 +592,9 @@ function EnabledFeedbackAccessProvider({
     // Whatever cannot be done now leaves its mark, so it is finished before anything is sent when this account is back.
     if (box) outcome = await box.clear().catch(() => "failed" as const);
     else if (factory) outcome = await clearClosedOutbox(factory, key);
-    if (factory) await dropOutboxDatabase(factory, key, outcome);
+    const gone = factory ? await dropOutboxDatabase(factory, key, outcome) : false;
+    // True when the reports are still here and nothing stored says they were to be deleted.
+    return outcome === "failed" && !gone;
   }, []);
 
   // One send per account's outbox, which names that account in every request: it will not even ask the server while the enrollment
@@ -630,7 +642,7 @@ function EnabledFeedbackAccessProvider({
       events: new EventTarget(),
       hidden: false,
       parked: false,
-      blocked: false,
+      blocked: held.current === outboxKey,
     };
     const hide = () => {
       entry.hidden = true;
@@ -693,7 +705,19 @@ function EnabledFeedbackAccessProvider({
       box?.stop();
       if (boxRef.current === entry) boxRef.current = null;
     };
-  }, [outboxKey, createOutbox, preload, sendFor, deliver, park, forget, tell, erase, deleteUnsent]);
+  }, [
+    outboxKey,
+    reopened,
+    createOutbox,
+    preload,
+    sendFor,
+    deliver,
+    park,
+    forget,
+    tell,
+    erase,
+    deleteUnsent,
+  ]);
 
   // Whatever is waiting is tried again once the account is connected (the SDK still honours each report's saved retry time).
   const connected = view?.status === "connected";
@@ -760,6 +784,8 @@ function EnabledFeedbackAccessProvider({
 
   const saveReport = useCallback<FeedbackAccessValue["saveReport"]>(
     async (prepared, signal) => {
+      // No Web Locks, no outbox, ever: that is not a matter of freeing up space.
+      if (!canGuard()) return { ok: false, reason: "unsupported" };
       const entry = boxRef.current;
       if (!entry?.box) return { ok: false, reason: "unavailable" };
       const { key, box } = entry;
@@ -814,6 +840,7 @@ function EnabledFeedbackAccessProvider({
     // browser's one session is ending, and what is left would otherwise go out when that account next signs in.
     const known = entry?.key ?? knownKey.current;
     left.current = true;
+    const departure = ++departures.current;
     // Nothing in the clear may stop sign-out (#325 S1): none of this throws, and the work below never rejects.
     forget();
     boxRef.current = null;
@@ -821,11 +848,25 @@ function EnabledFeedbackAccessProvider({
     const work = (async () => {
       const factory = idbRef.current;
       const keys = known ? [known] : factory ? await accountsWithOutbox(factory) : [];
-      for (const key of keys) await erase(key, entry?.box ?? null);
+      let unstored: string | null = null;
+      for (const key of keys) if (await erase(key, entry?.box ?? null)) unstored = key;
+      return unstored;
     })();
     await Promise.race([work, new Promise((done) => setTimeout(done, SIGN_OUT_CLEAR_LIMIT_MS))]);
     tell("account-ended");
-  }, [forget, tell, erase]);
+    const resume = async () => {
+      const unstored = await work;
+      // The failed call may still have ended the session, so the server is asked before anything is opened.
+      const session = await readEnrollment(fetchRef.current ?? undefined);
+      if (session.kind === "signed-out" || departures.current !== departure) return;
+      held.current = unstored;
+      setFailedDelete(unstored ? { key: unstored, is: "failed" } : null);
+      left.current = false;
+      setReopened((count) => count + 1);
+      await refresh();
+    };
+    return () => void resume().catch(() => undefined);
+  }, [forget, tell, erase, refresh]);
 
   const flushNow = useCallback(async (): Promise<FlushResult> => {
     const entry = boxRef.current;

@@ -436,3 +436,68 @@ describe("signing out before the outbox is open", () => {
     expect(queuedIds(idb, OUTBOX_KEY_A)).toEqual([]);
   });
 });
+
+describe("a sign-out that fails", () => {
+  const signOutLocally = async (app: Awaited<ReturnType<typeof mount>>) => {
+    let resume!: void | (() => void);
+    await act(async () => void (resume = await app.api().clearLocal()));
+    return resume as () => void;
+  };
+
+  it("lets feedback be saved and sent again without a reload", async () => {
+    const app = await mount();
+    const resume = await signOutLocally(app);
+    expect((await app.trySave()).outcome).toEqual({ ok: false, reason: "unavailable" });
+
+    await act(async () => resume());
+    await waitFor(() => expect(app.outboxes.boxes).toHaveLength(2));
+    await settle();
+    const next = await app.save();
+    await waitFor(() => expect(app.server.delivered).toEqual([next]));
+  });
+
+  it("opens nothing when the server says the session did end", async () => {
+    const app = await mount();
+    const resume = await signOutLocally(app);
+    app.server.state.session = "out";
+    await act(async () => resume());
+    await settle();
+    expect(app.outboxes.boxes).toHaveLength(1);
+    expect((await app.trySave()).outcome.ok).toBe(false);
+  });
+
+  it("an earlier sign-out's resume does not undo a later one", async () => {
+    const app = await mount();
+    const first = await signOutLocally(app);
+    await signOutLocally(app);
+    await act(async () => first());
+    await settle();
+    expect(app.outboxes.boxes).toHaveLength(1);
+  });
+
+  it("keeps holding reports whose delete could not be stored", async () => {
+    const { app, id } = await withADueReport();
+    Object.assign(idb.refuse, { write: true, clear: true, deleteDatabase: true });
+    const resume = await signOutLocally(app);
+    Object.assign(idb.refuse, { write: false, clear: false, deleteDatabase: false });
+    await act(async () => resume());
+    await waitFor(() => expect(app.outboxes.boxes).toHaveLength(2));
+    await nudge(app);
+    expect(app.server.delivered).toEqual([]);
+    expect(app.api().deleteFailure).toBe("failed");
+    expect(queuedIds(idb, OUTBOX_KEY_A)).toEqual([id]);
+  });
+
+  it("claims nothing is left when removing the database did delete them", async () => {
+    const { app } = await withADueReport();
+    Object.assign(idb.refuse, { write: true, clear: true });
+    const resume = await signOutLocally(app);
+    Object.assign(idb.refuse, { write: false, clear: false });
+    await act(async () => resume());
+    await waitFor(() => expect(app.outboxes.boxes).toHaveLength(2));
+    await settle();
+    expect(app.api().deleteFailure).toBeNull();
+    expect(queuedIds(idb, OUTBOX_KEY_A)).toEqual([]);
+    expect(app.server.delivered).toEqual([]);
+  });
+});

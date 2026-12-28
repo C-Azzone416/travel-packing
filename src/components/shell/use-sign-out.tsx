@@ -25,8 +25,14 @@ export function useSignOut(signOut: (() => Promise<void>) | undefined): SignOut 
   const { outbox } = useFeedbackAccess();
   const [warning, setWarning] = useState(false);
   const run = useCallback(async () => {
-    await clearFeedback();
-    await signOut?.();
+    const resumeFeedback = await clearFeedback();
+    try {
+      await signOut?.();
+    } catch (error) {
+      // Still signed in, so feedback must go on working without a reload.
+      resumeFeedback?.();
+      throw error;
+    }
   }, [clearFeedback, signOut]);
   const hasUnsent = outbox.state === "available" && unsentCount(outbox) > 0;
   const action = useCallback(async () => {

@@ -1,7 +1,8 @@
 // Wires the Framebriar enrollment routes to the real auth runtime, database and Framebriar client (#259). This module (and with it
-// the whole server feedback path) is compiled in ONLY for stable Preview, local development and the synthetic e2e build:
-// next.config.ts resolves this exact specifier to runtime.disabled.ts everywhere else, so a Production build has no active
-// Framebriar server path (scripts/check-no-feedback-in-build.ts looks for FRAMEBRIAR_SERVER_MARKER).
+// the whole server feedback path) is compiled in ONLY for stable Preview, local development, the synthetic e2e build and a flagged
+// Production build (the Production deploy sets the flag): next.config.ts resolves this exact specifier to runtime.disabled.ts
+// everywhere else, so an unflagged Production build has no active Framebriar server path (scripts/check-no-feedback-in-build.ts
+// looks for FRAMEBRIAR_SERVER_MARKER).
 
 import "server-only";
 import { getAuth } from "@/server/auth/auth-runtime";

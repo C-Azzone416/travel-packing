@@ -70,8 +70,8 @@ const STATUS: Record<ErrorCode, number> = {
 
 /**
  * Whether this build carries the feature at all. Production carries it only when the build was explicitly flagged
- * (FEEDBACK_PRODUCTION_BUILD, baked as NEXT_PUBLIC_FEEDBACK_PRODUCTION_BUILD; unset today, so Production stays dark): the build
- * also replaces the whole route module with a stub otherwise (next.config.ts), and this is the second, runtime lock. It mirrors
+ * (FEEDBACK_PRODUCTION_BUILD, baked as NEXT_PUBLIC_FEEDBACK_PRODUCTION_BUILD; the Production deploy sets it): an unflagged build
+ * also replaces the whole route module with a stub (next.config.ts), and this is the second, runtime lock. It mirrors
  * the client's build gate: flagged Production, stable Preview, local development and the synthetic e2e build.
  */
 export function feedbackServerEnabled(env: Env = runtimeEnv()): boolean {
