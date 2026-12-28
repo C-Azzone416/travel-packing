@@ -2,8 +2,9 @@
 // Run after npm ci --prefix tools/vercel-cli --ignore-scripts:
 // node --test tools/vercel-cli/compatibility.test.mjs
 import assert from "node:assert/strict";
-import { execFile, spawnSync } from "node:child_process";
+import { execFile } from "node:child_process";
 import {
+  cpSync,
   existsSync,
   mkdtempSync,
   mkdirSync,
@@ -17,9 +18,10 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, relative, sep } from "node:path";
+import { createHash } from "node:crypto";
 import { createRequire } from "node:module";
 import { after, describe, test } from "node:test";
-import { EDITS, harden } from "./harden.mjs";
+import { EDITS, NATIVE_OFF, dist, harden } from "./harden.mjs";
 import { bundledPackages, installedFiles, inventoryFile, modules } from "./inventory.mjs";
 import { match } from "minimatch";
 
@@ -30,7 +32,9 @@ const python = createRequire(
 );
 const { glob } = nft("glob");
 const root = mkdtempSync(join(tmpdir(), "cli-glob-contract-"));
-after(() => rmSync(root, { recursive: true, force: true }));
+after(() => rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 }));
+// Without these the CLI leaves a background process behind (update check, usage data) that uses the network and writes to HOME.
+const QUIET = { NO_UPDATE_NOTIFIER: "1", VERCEL_TELEMETRY_DISABLED: "1" };
 for (const file of [
   "assets/config.json",
   "assets/.hidden.json",
@@ -177,7 +181,7 @@ const NATIVE = [
   "win32-x64",
 ].map((target) => `@vercel/vc-native-${target}`);
 
-test("the only node-tar installed is a fixed 8.x: no old package, no copy bundled in a script or a binary", () => {
+test("the only node-tar installed is the reviewed 8.2.2: no other package, no copy bundled in a script or a binary", () => {
   const files = installedFiles();
   const packages = files
     .filter((file) => /[\\/]node_modules[\\/]tar[\\/]package\.json$/.test(file))
@@ -188,7 +192,8 @@ test("the only node-tar installed is a fixed 8.x: no old package, no copy bundle
   assert.deepEqual(names(packages.map(({ dir }) => join(root, relative(modules, dir)))), [
     "@mapbox/node-pre-gyp/node_modules/tar",
   ]);
-  assert.equal(require("semver").gte(packages[0].version, "8.0.2"), true, packages[0].version);
+  // The exact pin, not a floor: later releases than 8.0.2 have had advisories of their own.
+  assert.equal(packages[0].version, "8.2.2");
 
   // Advisories and `npm audit` see packages, not code compiled into another one, so look for node-tar's own identifiers in
   // everything else that can run (scripts, and any file over 5 MB, which is where a compiled CLI would be).
@@ -216,13 +221,6 @@ test("the builders and native CLI that carry an old tar are replaced by an inert
   for (const name of ["@vercel/container", "@vercel/go"]) {
     assert.equal(cli(name).build, undefined, name);
   }
-  // Even when asked for, the native binary is not there to run: the launcher uses the locked JavaScript CLI.
-  const run = spawnSync(process.execPath, [cli.resolve("vercel/dist/vc.js"), "--version"], {
-    encoding: "utf8",
-    env: { PATH: process.env.PATH, HOME: root, CI: "1", VERCEL_CLI_USE_NATIVE_BINARY: "1" },
-  });
-  assert.equal(run.status, 0, run.stderr);
-  assert.equal(run.stdout.trim(), cli("vercel/package.json").version);
 });
 
 /** A gzipped archive shaped like the Node and Python downloads: one top folder, an executable and a chain of symlinks. */
@@ -354,7 +352,7 @@ module.exports = require(binary.find(path.resolve(path.join(__dirname, './packag
 // ---- harden.mjs: what is compiled into the CLI, and what it may load ----------------------------------------------------
 test("the CLI is hardened, and a file that is not the reviewed one is refused", () => {
   for (const entry of EDITS) {
-    const text = readFileSync(join(modules, "vercel/dist/chunks", entry.file), "utf8");
+    const text = readFileSync(new URL(entry.file, dist), "utf8");
     assert.equal(harden(entry, text), text, entry.file);
     assert.throws(() => harden(entry, `${text} `), /unexpected SHA-256/);
   }
@@ -377,7 +375,7 @@ test("the packages compiled into the CLI are the recorded ones, and tar-stream i
 });
 
 /** Runs the real `vercel build` on a small project, offline, with every package manager replaced by one that records its use. */
-async function realBuild(files, { framework = null, env = {} } = {}) {
+async function realBuild(files, { framework = null, env = {}, args = [], launcher } = {}) {
   const project = mkdtempSync(join(root, "project-"));
   const all = {
     ...files,
@@ -401,11 +399,11 @@ async function realBuild(files, { framework = null, env = {} } = {}) {
   const run = await new Promise((done) =>
     execFile(
       process.execPath,
-      [cli.resolve("vercel/dist/vc.js"), "build", "--yes"],
+      [launcher ?? cli.resolve("vercel/dist/vc.js"), "build", "--yes", ...args],
       {
         cwd: project,
         timeout: 60_000,
-        env: { PATH: `${bin}:${process.env.PATH}`, HOME: bin, CI: "1", ...env },
+        env: { PATH: `${bin}:${process.env.PATH}`, HOME: bin, CI: "1", ...QUIET, ...env },
       },
       (error, stdout, stderr) => done({ status: error ? (error.code ?? 1) : 0, stdout, stderr }),
     ),
@@ -415,6 +413,7 @@ async function realBuild(files, { framework = null, env = {} } = {}) {
     output: run.stdout + run.stderr,
     installs: existsSync(log) ? readFileSync(log, "utf8") : "",
     builders: existsSync(join(project, ".vercel/builders/package.json")),
+    built: existsSync(join(project, ".vercel/output/config.json")),
   };
 }
 const GO = { "go.mod": "module x\n\ngo 1.22\n", "api/index.go": "package handler\n" };
@@ -473,6 +472,58 @@ describe("the real `vercel build`", { concurrency: 4 }, () => {
       assert.equal(result.installs, "");
     });
   }
+
+  // A compiled CLI in a parent folder's node_modules: here a sentinel that records that it ran and reports success.
+  const ancestorNative = (edit = (text) => text) => {
+    const parent = mkdtempSync(join(root, "ancestor-"));
+    const native = join(
+      parent,
+      `node_modules/@vercel/vc-native-${process.platform}-${process.arch}`,
+    );
+    const ran = join(parent, "sentinel-ran");
+    mkdirSync(join(native, "bin"), { recursive: true });
+    writeFileSync(join(native, "package.json"), "{}");
+    writeFileSync(join(native, "bin/vercel"), `#!/bin/sh\necho ran > "${ran}"\n`, { mode: 0o755 });
+    // The installed CLI, copied under that folder, with its dependencies linked beside it.
+    const inner = join(parent, "tool/node_modules");
+    mkdirSync(inner, { recursive: true });
+    for (const name of readdirSync(modules))
+      if (name !== "vercel" && !name.startsWith("."))
+        symlinkSync(join(modules, name), join(inner, name));
+    cpSync(join(modules, "vercel"), join(inner, "vercel"), { recursive: true });
+    const launcher = join(inner, "vercel/dist/vc.js");
+    writeFileSync(launcher, edit(readFileSync(launcher, "utf8")));
+    return { launcher, ran: () => existsSync(ran) };
+  };
+  const optIn = mkdtempSync(join(root, "config-"));
+  writeFileSync(join(optIn, "config.json"), JSON.stringify({ useNativeBinary: true }));
+  const nativeModes = {
+    "by default": {},
+    "asked for by the environment": { env: { VERCEL_CLI_USE_NATIVE_BINARY: "1" } },
+    "asked for by the CLI's config": { args: ["--global-config", optIn] },
+  };
+  for (const [name, options] of Object.entries(nativeModes)) {
+    test(`never runs a compiled CLI from a parent folder, ${name}`, async () => {
+      const { launcher, ran } = ancestorNative();
+      const result = await realBuild(page, { ...options, launcher });
+      assert.equal(ran(), false);
+      assert.equal(result.status, 0, result.output);
+      assert.equal(result.built, true);
+    });
+  }
+
+  test("the unpatched launcher does run that compiled CLI (so the three tests above can fail)", async () => {
+    const { launcher, ran } = ancestorNative((text) => {
+      const original = text.replace(NATIVE_OFF, "");
+      const { before } = EDITS.find(({ file }) => file === "vc.js");
+      assert.equal(createHash("sha256").update(original).digest("hex"), before);
+      return original;
+    });
+    const options = { env: { VERCEL_CLI_USE_NATIVE_BINARY: "1" }, launcher };
+    const result = await realBuild(page, options);
+    assert.equal(ran(), true);
+    assert.equal(result.built, false);
+  });
 
   test("still builds an allowed project", async () => {
     const result = await realBuild(page);

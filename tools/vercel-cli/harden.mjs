@@ -1,14 +1,16 @@
-// Edits three files of the locked Vercel CLI after `npm ci`, before anything runs it (see "Hardening" in README.md):
+// Edits four files of the locked Vercel CLI after `npm ci`, before anything runs it (see "Hardening" in README.md):
 // 1. both copies of tar-fs that Vercel compiled into its scripts (1.16.3 and 1.16.5, GHSA-vj76-c3g6-qr5v) are removed;
 // 2. only the Next.js and static builders can be loaded, and no builder can be installed at run time (the CLI would otherwise
-//    `npm install` the real Go or container builder, with tar 7 inside, into .vercel/builders, outside the lock).
+//    `npm install` the real Go or container builder, with tar 7 inside, into .vercel/builders, outside the lock);
+// 3. the launcher always runs this JavaScript CLI (it would otherwise search every parent folder's node_modules for a compiled
+//    CLI, which macOS runs by default, and none of these edits apply to that program).
 // Every file must match its SHA-256 before and after, so an upgraded or altered CLI stops here instead of running unpatched.
 // Usage: node tools/vercel-cli/harden.mjs [--check]
 import { createHash } from "node:crypto";
 import { readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 
-const chunks = new URL("./node_modules/vercel/dist/chunks/", import.meta.url);
+export const dist = new URL("./node_modules/vercel/dist/", import.meta.url);
 
 /** Replaces the one occurrence of `from`; anything else means this is not the file the edit was written for. */
 function replaceOnce(text, from, to) {
@@ -42,21 +44,33 @@ function restrictBuilders(text) {
   );
 }
 
+/** The first statement of the launcher's only search for a compiled CLI. */
+export const NATIVE_OFF =
+  "  return null; // tools/vercel-cli/harden.mjs: never run a compiled CLI\n";
+const NATIVE_SEARCH = "function resolveNative() {\n";
+const forceJavaScript = (text) => replaceOnce(text, NATIVE_SEARCH, NATIVE_SEARCH + NATIVE_OFF);
+
 export const EDITS = [
   {
-    file: "chunk-WN7EJWN4.js",
+    file: "vc.js",
+    edit: forceJavaScript,
+    before: "e435351dda801bdc13c0835d58554fe9eb2451c557e670f2ef4df18b6f75ed1d",
+    after: "c7cfb056f5e8876b50c78b9c3adab2ac9ab2c8ea2784462e30861060892350ec",
+  },
+  {
+    file: "chunks/chunk-WN7EJWN4.js",
     edit: removeTarFs,
     before: "193a4c91f0d1e553cf3a4ec9683fc6ba04003929fc0db4a9f1bdb906c53077fe",
     after: "21034b5d1f25b9d43f7185e16f8f81bf33437a59888fd20bc0280641c90c5e2d",
   },
   {
-    file: "chunk-LYU4MVL5.js",
+    file: "chunks/chunk-LYU4MVL5.js",
     edit: removeTarFs,
     before: "162ae0d419971fd14d735b68fefbb34097bb3c619efefa77550b340797150802",
     after: "c6826d9d30e27c3e17997df71bb94024d7a8315f40d98b64338d9435af208b70",
   },
   {
-    file: "chunk-PAOR4MQZ.js",
+    file: "chunks/chunk-PAOR4MQZ.js",
     edit: restrictBuilders,
     before: "1dcf0ca42708ba2febc8f5978b5b79033c575e5454546766ed16111e5bf32f9d",
     after: "4bf04591774ea6d1a88a58afa1324df4a3a286d0e4f039eca84e60138acb5a2f",
@@ -80,7 +94,7 @@ if (process.argv[1] && realpathSync(process.argv[1]) === fileURLToPath(import.me
   const check = process.argv.includes("--check");
   // All results are computed before the first write, so a mismatch in any file changes none.
   const results = EDITS.map((entry) => {
-    const url = new URL(entry.file, chunks);
+    const url = new URL(entry.file, dist);
     const text = readFileSync(url, "utf8");
     const result = harden(entry, text);
     if (check && result !== text) throw new Error(`${entry.file}: not hardened`);

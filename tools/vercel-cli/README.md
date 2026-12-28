@@ -24,7 +24,8 @@ replacement packages support the Node version in `.nvmrc` and CommonJS consumers
 
 ### tar
 
-Every tar 7 has open advisories; the fixes are in 8.0.0 and 8.0.2. Version 8 is a new API, so one override for all consumers is
+Every tar 7 has open advisories. They are fixed in 8.0.0 and 8.0.2, but several later 8.x releases have had advisories of their own,
+so the pin is **exactly 8.2.2**, the version that was reviewed, not a minimum. Version 8 is a new API, so one override for all consumers is
 unsafe: tar 8's `extract()` returns a Promise, does not accept a piped stream, and ignores `sync: true`. Each consumer is
 handled on its own:
 
@@ -38,21 +39,26 @@ handled on its own:
 
 `@vercel/error-utils` is a small Vercel package with no dependencies that is already in this graph; here it is a stand-in.
 A stand-in alone is not enough: when one of those builders is selected, the unmodified CLI sees the wrong version and runs
-`npm install` for the real package, outside this lock. The hardening below stops that. With no native package in this install,
-the launcher uses the JavaScript CLI, unless a parent folder's `node_modules` holds a real native package. Remove a stand-in only
-when the real package no longer carries tar below 8.0.2.
+`npm install` for the real package, outside this lock. In the same way, when it finds no compiled CLI here, its launcher looks in the `node_modules` of every
+parent folder. The hardening below stops both. Remove a stand-in only when the real package has been reviewed and no longer
+carries a tar version with known advisories.
 
 ### Hardening
 
-`node tools/vercel-cli/harden.mjs` edits three of the CLI's own files after `npm ci`. The deploy workflow, the CI checks job and
+`node tools/vercel-cli/harden.mjs` edits four of the CLI's own files after `npm ci`. The deploy workflow, the CI checks job and
 `npm run build:preview-output` run it before they use the CLI. Each file must match its SHA-256 before and after the edit, so an
 upgraded or altered CLI stops the run instead of running unpatched.
 
-- **tar-fs is removed.** Vercel compiled tar-fs 1.16.3 and 1.16.5 (GHSA-vj76-c3g6-qr5v) into its scripts. They served
-  `vercel deploy --archive` and the CLI's self-upgrade; both now stop with an error, and nothing here uses them.
+- **tar-fs is removed.** Vercel compiled tar-fs 1.16.3 and 1.16.5 (GHSA-vj76-c3g6-qr5v) into its scripts. Three
+  features used them and now stop with an error: `vercel deploy --archive`, the CLI's self-upgrade, and downloading an example
+  project (`vercel init`). Nothing here uses them.
+- **Only the JavaScript CLI runs.** The launcher's search for a compiled CLI always finds nothing, whatever the platform default,
+  the environment, the CLI's config or a parent folder says. A compiled CLI would ignore every other edit here.
 - **Only `@vercel/next` and `@vercel/static` can be loaded.** Any other builder, a pinned version of an allowed one, a project's
   own `.vercel/builders`, `VERCEL_BUILDERS_DIR` and managed builders are refused before anything is resolved. Installing a builder
   at run time is always refused. So this CLI **cannot build Go, Dockerfile, plain Node function or other non-Next.js projects**.
+  This holds for the builder loader that `vercel build` and `vercel dev` use in this JavaScript CLI, not for every upstream
+  command. `vercel builders preinstall` has its own path; it needs a list of builders that only the compiled CLI contains.
 
 To upgrade the CLI, review the new files, then update the file names, edits and hashes in `harden.mjs`.
 
@@ -72,10 +78,10 @@ while the old code still runs. The compatibility tests therefore search the inst
 
 Offline tests exercise NFT asset/dynamic-require/shared-library glob patterns (including hidden files, ignored `node_modules`,
 and directory exclusion), an actual NFT trace, finding a prebuilt native module, and Python workspace member/exclude matching.
-They also check that the only tar installed is 8.0.2 or later with no older copy found in any script or large binary, that the
+They also check that the only tar installed is exactly 8.2.2 with no other copy found in any script or large binary, that the
 stand-ins and the hardening are in place, that the recorded bundled packages have not changed, that the remaining extraction paths
 unpack a runtime archive and refuse to write outside their folder, and that the real `vercel build` refuses unsupported builders
-without installing anything. Run them after installing the CLI:
+without installing anything and never starts a compiled CLI from a parent folder. Run them after installing the CLI:
 
 ```sh
 node tools/vercel-cli/harden.mjs
