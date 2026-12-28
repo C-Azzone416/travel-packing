@@ -40,13 +40,24 @@ const BLOCKED = {
   action: "See details",
 };
 
+const NOT_DELETED = {
+  text: "Unsent feedback you deleted may still be on this device. It won’t be sent.",
+  action: "Try again",
+};
+
 // The strip under the app header when feedback needs attention (#131, design's #129 section 2). A notice from the
-// access controller wins over undeliverable reports; neither shows on Settings, where the same facts are the section itself.
+// access controller wins over a delete that is not confirmed, and that over undeliverable reports; none shows on Settings, where the same facts are the section itself.
 export function FeedbackNotice() {
-  const { available, status, outbox } = useFeedbackAccess();
+  const { available, status, outbox, deleteFailure } = useFeedbackAccess();
   const pathname = usePathname();
   if (!available || pathname === "/settings" || pathname.startsWith("/settings/")) return null;
-  const message = status?.notice ? NOTICES[status.notice] : outbox.blocked > 0 ? BLOCKED : null;
+  const message = status?.notice
+    ? NOTICES[status.notice]
+    : deleteFailure
+      ? NOT_DELETED
+      : outbox.blocked > 0
+        ? BLOCKED
+        : null;
   if (!message) return null;
   return (
     <div className="feedback-notice" role="status">

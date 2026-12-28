@@ -4,6 +4,7 @@
 // while it is read. Every answer is JSON with `no-store`, carries a closed error code and nothing else: no provider text, no
 // credential, no invitation, no owner id, no email. See the contract on #258.
 
+import { FEEDBACK_OUTBOX_HEADER } from "@/lib/feedback-outbox-header";
 import type { Allowlist } from "../auth/allowlist";
 import { authorizeOwner } from "../auth/guard";
 import { PREVIEW_ORIGIN, PRODUCTION_ORIGIN } from "../auth/request-origin";
@@ -35,6 +36,8 @@ export type ErrorCode =
   | "FORBIDDEN"
   | "BAD_ORIGIN"
   | "NOT_FOUND"
+  /** The report does not say which account queued it: a page loaded before that was required. */
+  | "CLIENT_OUTDATED"
   | "UPSTREAM";
 
 const STATUS: Record<ErrorCode, number> = {
@@ -47,6 +50,7 @@ const STATUS: Record<ErrorCode, number> = {
   TOO_LARGE: 413,
   RATE_LIMITED: 429,
   ALREADY_CONNECTED: 409,
+  ACCOUNT_CHANGED: 409,
   NOT_CONNECTED: 409,
   NEEDS_RECONNECT: 409,
   EXPIRED: 409,
@@ -59,6 +63,9 @@ const STATUS: Record<ErrorCode, number> = {
   UPSTREAM: 502,
   UNAVAILABLE: 503,
   ACCOUNT_CLOSING: 503,
+  // A 503 on purpose: a page from before this check keeps the report and tries again, and sends it properly once it is reloaded.
+  // A 4xx would make that page give up on the report for good.
+  CLIENT_OUTDATED: 503,
 };
 
 /**
@@ -237,11 +244,15 @@ export function createFeedbackRoutes(deps: RouteDeps) {
     }),
 
     reports: guarded("reports", true, async (ownerId, service, request) => {
+      // Whose report this is, as it was queued. The session says who is asking; a report queued by anyone else is refused before
+      // this account's credential is even looked up, so a changed session can never carry another account's notes.
+      const outboxKey = request.headers.get(FEEDBACK_OUTBOX_HEADER);
+      if (!outboxKey) return failure("CLIENT_OUTDATED");
       const parsed = await parseReportRequest(request);
       if (typeof parsed === "string") return failure(parsed);
 
       const submit = async (force: boolean) => {
-        const access = await service.accessToken(ownerId, force);
+        const access = await service.accessTokenFor(ownerId, outboxKey, force);
         if (!access.ok) return access;
         return deps.client.submitReport({
           accessToken: access.token,

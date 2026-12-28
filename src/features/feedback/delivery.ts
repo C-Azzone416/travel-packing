@@ -6,10 +6,13 @@
 //   - "quota" / "unavailable" / "network": kept, retried with backoff (and the server's Retry-After when it sent one).
 //   - "invalid-media" / "permanent" / "conflict": the report can never be accepted as it is. Kept on this device, never resent.
 //   - "invalid-ack": the answer did not match this report, so it is treated as not delivered.
+// Every request names the account whose outbox the report is in. The cookie only says who is signed in NOW, which another tab can
+// change at any moment, so the server compares the two and refuses the report when they differ.
 // feedback-delivery-proxy
 
 import { FeedbackSubmitError } from "@masra91/framebriar/browser/submit-feedback";
 import type { NormalizedReport } from "@masra91/framebriar/protocol";
+import { FEEDBACK_OUTBOX_HEADER } from "@/lib/feedback-outbox-header";
 
 export const REPORTS_PATH = "/api/feedback/reports";
 export const DELIVERY_TIMEOUT_MS = 60_000;
@@ -26,11 +29,15 @@ const PROBLEMS: readonly string[] = [
 ];
 
 export interface DeliveryOptions {
+  /** The key of the account whose outbox this transport serves, fixed when it is made: never "whoever is signed in". */
+  outboxKey: string;
   fetchImpl?: typeof fetch;
-  /** False stops a send before any request (nothing to send with while the enrollment is not connected). */
+  /** False stops a send before any request (not connected, or not certain that this account is still the signed-in one). */
   isConnected?: () => boolean;
   /** Called when the server says the enrollment itself is the problem, so the UI can show the truth at once. */
   onEnrollmentProblem?: (problem: EnrollmentProblem) => void;
+  /** Called when the answer means this account may not be the signed-in one any more. */
+  onAccountUncertain?: () => void;
   /** Called when the server says "too many for now", so the UI can say reports are waiting. */
   onRateLimited?: (retryAfterSeconds: number | null) => void;
   timeoutMs?: number;
@@ -51,7 +58,7 @@ const fail = (code: string, message: string, retryAfterMs?: number): never => {
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === "object" && value !== null && !Array.isArray(value);
 
-export function createProxySend(options: DeliveryOptions = {}) {
+export function createProxySend(options: DeliveryOptions) {
   const fetchImpl = options.fetchImpl ?? fetch;
   const timeoutMs = options.timeoutMs ?? DELIVERY_TIMEOUT_MS;
 
@@ -75,6 +82,7 @@ export function createProxySend(options: DeliveryOptions = {}) {
     try {
       response = await fetchImpl(REPORTS_PATH, {
         method: "POST",
+        headers: { [FEEDBACK_OUTBOX_HEADER]: options.outboxKey },
         body: form,
         cache: "no-store",
         credentials: "same-origin",
@@ -116,7 +124,12 @@ export function createProxySend(options: DeliveryOptions = {}) {
 
     const { status } = response;
     if (status === 401 || (status === 403 && code !== "BAD_ORIGIN")) {
+      options.onAccountUncertain?.();
       return fail("access-required", "You are not signed in for feedback.");
+    }
+    if (status === 409 && code === "ACCOUNT_CHANGED") {
+      options.onAccountUncertain?.();
+      return fail("access-required", "This report belongs to another account. It is kept.");
     }
     if (status === 409 && code && PROBLEMS.includes(code)) {
       options.onEnrollmentProblem?.(code as EnrollmentProblem);

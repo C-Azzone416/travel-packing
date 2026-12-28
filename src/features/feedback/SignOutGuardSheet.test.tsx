@@ -6,7 +6,11 @@ import { Nav } from "@/components/shell/Nav";
 import { SaveStatusProvider } from "@/components/shell/SaveStatus";
 import { ToastProvider } from "@/components/ui/Toast";
 import { SettingsScreen } from "@/features/settings/SettingsScreen";
-import { createFakeFeedbackServer, createMemoryIdb } from "@/test/fake-feedback-server";
+import {
+  createFakeFeedbackServer,
+  createMemoryIdb,
+  OUTBOX_KEY_A,
+} from "@/test/fake-feedback-server";
 import { createFakeOutbox, OUTBOX_STATUS } from "@/test/fake-outbox";
 import {
   FeedbackAccessProvider,
@@ -15,6 +19,7 @@ import {
   type FlushResult,
 } from "./FeedbackAccess";
 import { REPEAT_FEEDBACK_MS } from "./SignOutGuardSheet";
+import { markDelete, unmarkDelete } from "./unsent-delete";
 
 vi.mock("next/navigation", () => ({ usePathname: () => "/trips" }));
 
@@ -128,6 +133,7 @@ const many = (n: number) =>
 afterEach(() => {
   vi.useRealTimers();
   vi.restoreAllMocks();
+  unmarkDelete(OUTBOX_KEY_A);
 });
 
 describe.each<Entry>(["nav", "settings"])("sign-out warning from %s", (entry) => {
@@ -466,6 +472,35 @@ describe("sign-out warning, other states", () => {
     act(() => void window.dispatchEvent(new Event("offline")));
     expect(screen.getByText("You’re offline, so these can’t be sent right now.")).toBeTruthy();
     expect(screen.queryByText("Feedback isn’t connected, so these can’t be sent.")).toBeNull();
+  });
+
+  it("reports whose delete failed are not offered for sending", async () => {
+    markDelete(OUTBOX_KEY_A);
+    const outbox = createFakeOutbox();
+    Object.assign(outbox.box, { storage: { all: async () => [{}] } });
+    outbox.box.clear.mockRejectedValueOnce(new Error("aborted"));
+    const signOut = vi.fn(async () => undefined);
+    render(
+      <ToastProvider>
+        <FeedbackAccessProvider
+          enabled
+          fetchImpl={createFakeFeedbackServer({ status: "connected" }).fetch}
+          createOutbox={outbox.create}
+          indexedDBImpl={createMemoryIdb().factory}
+          preload={async () => undefined}
+          createChannel={() => null}
+        >
+          {ui(signOut, "nav")}
+        </FeedbackAccessProvider>
+      </ToastProvider>,
+    );
+    await waitFor(() => expect(outbox.box.clear).toHaveBeenCalledTimes(1));
+    await outbox.status({ items: 1 });
+    await userEvent.setup().click(signOutButton());
+    await screen.findByRole("dialog");
+    expect(screen.getByText("You asked to delete these, so they won’t be sent.")).toBeTruthy();
+    expect(names()).toEqual(["Sign out anyway", "Stay signed in"]);
+    expect(outbox.box.start).not.toHaveBeenCalled();
   });
 
   it("a signOut that throws returns the sheet to its choices", async () => {

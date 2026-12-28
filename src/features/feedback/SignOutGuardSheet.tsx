@@ -39,7 +39,9 @@ export function SignOutGuardSheet({ open, onStay, signOutNow }: SignOutGuardShee
   const unsent = unsentCount(fb.outbox);
   const offline = fb.status?.online === false;
   const connected = fb.status?.connected === true;
-  const canSend = !offline && connected;
+  // Reports the person asked to delete are never sent, so there is nothing to offer but leaving (which deletes them) or staying.
+  const deleting = fb.deleteFailure !== null;
+  const canSend = !offline && connected && !deleting;
   const allSent = phase === "idle" && unsent === 0;
   const busy = phase !== "idle";
 
@@ -136,9 +138,11 @@ export function SignOutGuardSheet({ open, onStay, signOutNow }: SignOutGuardShee
         )}
         {!showSend && !allSent ? (
           <p className="tiny muted">
-            {offline
-              ? "You’re offline, so these can’t be sent right now."
-              : "Feedback isn’t connected, so these can’t be sent."}
+            {deleting
+              ? "You asked to delete these, so they won’t be sent."
+              : offline
+                ? "You’re offline, so these can’t be sent right now."
+                : "Feedback isn’t connected, so these can’t be sent."}
           </p>
         ) : null}
         {/* Read out, never drawn: the button already says "Sending…", and a drawn line would push the sheet about 28px. */}

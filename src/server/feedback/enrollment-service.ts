@@ -53,6 +53,8 @@ export type EnrollmentError =
   | "UNAVAILABLE"
   /** This account's deletion is in progress, so enrollment writes are refused (#311). Reaches the person as "unavailable". */
   | "ACCOUNT_CLOSING"
+  /** The report was queued under another account (or an earlier generation of this one), so this account may not send it. */
+  | "ACCOUNT_CHANGED"
   | "ALREADY_CONNECTED"
   | "INVITATION_REJECTED"
   | "UNCERTAIN"
@@ -263,7 +265,8 @@ export function createEnrollmentService({
     };
   }
 
-  type AccessResult = { ok: true; token: string } | Failure;
+  /** `generation` is the account generation whose stored credential the token came from. */
+  type AccessResult = { ok: true; token: string; generation: string } | Failure;
 
   /** The credentials from a row, re-sealed under the current key when it was sealed under an older one. */
   async function usable(
@@ -308,7 +311,7 @@ export function createEnrollmentService({
     if (!current) return { ok: false, code: "NEEDS_RECONNECT" };
     const { row, credentials } = current;
     if (!force && credentials.access && credentials.access.expiresAt - now() > REFRESH_MARGIN_MS)
-      return { ok: true, token: credentials.access.token };
+      return { ok: true, token: credentials.access.token, generation };
 
     const wait = (coolingDown.get(ownerId) ?? 0) - now();
     if (wait > 0)
@@ -348,7 +351,7 @@ export function createEnrollmentService({
     } catch (error) {
       return dbFailure(error);
     }
-    return { ok: true, token: grant.accessToken };
+    return { ok: true, token: grant.accessToken, generation };
   }
 
   /** A valid access token for this account's enrollment, refreshing it at most once at a time per account. */
@@ -358,6 +361,26 @@ export function createEnrollmentService({
     const started = refreshOnce(ownerId, force).finally(() => refreshing.delete(ownerId));
     refreshing.set(ownerId, started);
     return started;
+  }
+
+  /**
+   * The access token for a queued report, only when `outboxKey` (the key the report was queued under) is this account's own, in its
+   * current generation. The check comes before any credential is read. It is repeated on the generation the token really came from,
+   * because the account can be closed and made again between the two reads, and a shared refresh may have started before either.
+   */
+  async function accessTokenFor(
+    ownerId: string,
+    outboxKey: string,
+    force = false,
+  ): Promise<AccessResult> {
+    const changed: Failure = { ok: false, code: "ACCOUNT_CHANGED" };
+    try {
+      if (outboxKeyFor(ownerId, await accountGeneration(db, ownerId)) !== outboxKey) return changed;
+    } catch (error) {
+      return dbFailure(error);
+    }
+    const access = await accessToken(ownerId, force);
+    return access.ok && outboxKeyFor(ownerId, access.generation) !== outboxKey ? changed : access;
   }
 
   /** Marks the enrollment ended after Framebriar refused an upload with the access token (it was revoked or switched off). */
@@ -483,7 +506,15 @@ export function createEnrollmentService({
     return { status: "erased", revoked, unrevocableAttempts: pending ? 1 : 0 };
   }
 
-  return { status, redeem, disconnect, accessToken, markEnded, revokeAndEraseEnrollment };
+  return {
+    status,
+    redeem,
+    disconnect,
+    accessToken,
+    accessTokenFor,
+    markEnded,
+    revokeAndEraseEnrollment,
+  };
 }
 
 export type EnrollmentService = ReturnType<typeof createEnrollmentService>;

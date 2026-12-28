@@ -472,6 +472,51 @@ describe("two accounts, two devices, a cleared browser", () => {
     expect((await svc.status(A)).outboxKey).not.toBe((await svc.status(B)).outboxKey);
   });
 
+  it("gives a queued report a token only for the account it was queued under", async () => {
+    const svc = service();
+    await connect(svc, A);
+    await connect(svc, B);
+    const [keyA, keyB] = [(await svc.status(A)).outboxKey!, (await svc.status(B)).outboxKey!];
+    const before = fake.urls().length;
+    for (const [owner, key] of [
+      [A, keyB],
+      [B, keyA],
+      [A, ""],
+      [A, `${keyA} `],
+    ] as const)
+      expect(await svc.accessTokenFor(owner, key, true)).toEqual({
+        ok: false,
+        code: "ACCOUNT_CHANGED",
+      });
+    // Not even a refresh: the check comes before the credential.
+    expect(fake.urls()).toHaveLength(before);
+    expect(await svc.accessTokenFor(A, keyA)).toMatchObject({ ok: true });
+    expect(await svc.accessTokenFor(B, keyB)).toMatchObject({ ok: true });
+  });
+
+  it("does not hand over the new account's token when the account is closed and made again during the check", async () => {
+    const svc = service();
+    await connect(svc);
+    const key = (await svc.status(A)).outboxKey!;
+    const racing = createEnrollmentService({
+      // The first transaction is the check and the second reads the generation the credential is chosen by.
+      db: intercepting(
+        db(),
+        () => undefined,
+        async (nth) => {
+          if (nth !== 2) return;
+          await db().delete(schema.users).where(eq(schema.users.id, A));
+          await connect(svc);
+        },
+      ),
+      client: createFramebriarClient({ fetchImpl: fake.fetch, now }),
+      keys: () => ring,
+      now,
+    });
+    expect(await racing.accessTokenFor(A, key)).toEqual({ ok: false, code: "ACCOUNT_CHANGED" });
+    expect((await svc.status(A)).outboxKey).not.toBe(key);
+  });
+
   it("a second device or a cleared browser (a new session, a new server instance) sees the same enrollment with no new invitation", async () => {
     await connect(service());
     const other = service();

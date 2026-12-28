@@ -87,6 +87,10 @@ account redeem a new invitation.
 - **`needs_reconnect`**: see Loss above. It is only ever reported for an `active`, unexpired row; an expired, revoked or disabled row keeps its own status.
 - **Fail closed**: an unreachable Framebriar, key ring or database is `UNCERTAIN`/`UNAVAILABLE`, never a guess. A 401 from Framebriar marks the
   enrollment `revoked`, a 403 `disabled`; the status route then says so and nothing more is sent.
+- **A queued report names its account.** The request's `x-feedback-outbox` header is the `outboxKey` the report was queued under. It must be
+  the signed-in account's own for its current generation, checked before any credential is read or refreshed and again on the
+  generation the token came from. Otherwise the answer is 409 `ACCOUNT_CHANGED` and nothing is sent or changed. With no header (a page
+  loaded before this check) it is 503 `CLIENT_OUTDATED`, which that page treats as "try again later", so its reports survive until a reload.
 - **The report proxy** talks to one fixed address (`FRAMEBRIAR_ENDPOINT` in `framebriar-client.ts`); no request field names a destination. It
   checks authentication, the trusted origin, a rate limit, the exact content type, and size **while reading**; the game, protocol version,
   report id and build id shape; and for a screenshot the PNG signature, size and SHA-256 against what the report declares. It answers

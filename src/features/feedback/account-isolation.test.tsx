@@ -276,7 +276,8 @@ describe("confirmed account closure", () => {
     expect(current.box.stop).toHaveBeenCalled();
     expect(current.box.clear).toHaveBeenCalledOnce();
     expect([...idb.present]).toEqual([]);
-    expect(channel.posted).toEqual(["account-ended"]);
+    // Before anything is cleared, so the other tabs stop first, and again when it is done.
+    expect(channel.posted).toEqual(["account-ended", "account-ended"]);
     expect(server.count("disconnect")).toBe(0);
     expect(server.count("reports")).toBe(0);
     expect(server.calls.length).toBe(calls);
@@ -314,7 +315,8 @@ describe("sign-out", () => {
     expect(order).toEqual(["cleared", "signOut"]);
     expect(a.box.stop).toHaveBeenCalled();
     expect(idb.present.has(accountDatabaseName(OUTBOX_KEY_A))).toBe(false);
-    expect(channel.posted).toEqual(["account-ended"]);
+    // Before anything is cleared, so the other tabs stop first, and again when it is done.
+    expect(channel.posted).toEqual(["account-ended", "account-ended"]);
     // The enrollment on the server stays: nothing was disconnected, redeemed or sent while signing out.
     expect(server.count("disconnect")).toBe(0);
     expect(server.count("redeem")).toBe(0);

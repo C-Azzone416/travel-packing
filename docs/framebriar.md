@@ -102,7 +102,25 @@ user id). Signing out clears that account's unsent notes and screenshots from th
 does the same on request) and nothing is delivered while signed out; the server enrollment is not touched, so signing back in is
 still Connected. When the provider mounts it also deletes every other account's database and the old per-browser
 `framebriar-enrollment-*` / `framebriar-v1-outbox-*` ones, so an account switch without a sign-out click (an expired session)
-cannot leave the first account's reports for the second. A queued report is never submitted through another account's session.
+cannot leave the first account's reports for the second. A queued report is never submitted through another account's session:
+
+- **The server decides.** Every report request carries the `outboxKey` it was queued under (`x-feedback-outbox`,
+  `src/lib/feedback-outbox-header.ts`), and the route compares it with the signed-in account's own, current-generation key before any
+  credential is read ([framebriar-enrollment.md](framebriar-enrollment.md)). The page's belief about who is signed in is never enough.
+- **The page stops first.** Delivery needs the server's newest status answer to name the outbox's own account. That answer is dropped,
+  and a report being sent is aborted, the moment it may be out of date: another tab says the account is ending, the page is shown
+  again, the connection comes back, or a send is refused as signed out or as another account's. Nothing is sent until the next answer;
+  if none comes the page asks again every 30 seconds. A tab told that the account is ending does not believe an answer that still names
+  that account for 10 seconds, because the message comes before the session really ends. Saving still works meanwhile.
+- **Reports from before this check** carry no owner themselves. The account database they sit in names it, so they go out under that
+  account or are deleted when another one arrives. The first version's shared, owner-less database is deleted unsent.
+
+**Deleting unsent reports** (Settings, or signing out) counts only when the outbox is really empty (`unsent-delete.ts`). A mark is made
+before the delete and removed after a confirmed one. While it is there nothing of that account's is sent, in any tab or after a reload,
+no new report is saved beside the old ones, Settings says the delete failed (or could not be confirmed) with "Try deleting again", and
+the next page load repeats the delete first. The mark is one `localStorage` entry, `feedback-delete-pending-<outboxKey>` = `1`: it cannot be
+in IndexedDB, which is what just failed, and it holds no note or credential.
+
 Cleared browser storage loses only unsent reports; the account stays connected and a second device needs no new invitation.
 The screen shows truthfully: not connected, connected, expired, ended, switched off, rate limited, offline, unavailable (including a
 server without its key ring) and needs reconnect.
@@ -112,7 +130,7 @@ server without its key ring) and needs reconnect.
    Storage full, unavailable or unconfirmed say so and keep the notes; a retry after an unconfirmed save reuses the same report id,
    so it cannot duplicate. Cancel while saving abandons an uncommitted save.
 2. **Received.** The outbox delivers later, with persisted backoff, resuming when the connection comes back (online event, connected
-   status, page shown). The service's confirmation turns the open sheet into "Received. Thank you." or raises a toast.
+   status, page shown) and the server has confirmed the same account is still signed in. The service's confirmation turns the open sheet into "Received. Thank you." or raises a toast.
 
 Annotation (#266). The review sheet shows the screenshot large (`ScreenshotEditor.tsx`) and the person can mark it. The marks are plain
 data in the picture's natural pixels (`annotation-model.ts`: four inks, Undo / Clear drawing with Undo restoring a Clear, bounds on

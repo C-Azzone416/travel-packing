@@ -40,6 +40,15 @@ import {
   type EnrollmentView,
 } from "./enrollment-client";
 import { feedbackStatus, type FeedbackStatus } from "./status";
+import {
+  deleteMarkName,
+  deletePending,
+  deleteQueued,
+  markDelete,
+  unmarkDelete,
+  type DeleteFailure,
+  type DeleteOutcome,
+} from "./unsent-delete";
 
 export const FEEDBACK_GAME_ID = "travel-packing";
 
@@ -82,6 +91,8 @@ export interface FeedbackAccessValue {
   /** The opaque key this account's on-device outbox is named by. Anything holding unsent work is dropped when it changes. */
   scopeKey: string | null;
   outbox: OutboxView;
+  /** Unsent reports were to be deleted and that is not confirmed. Nothing is sent from this device until it is. */
+  deleteFailure: DeleteFailure | null;
   connect: (invitation: string) => Promise<ConnectResult>;
   disconnect: () => Promise<DisconnectResult>;
   /** Asks the server again what this account holds (the newest answer wins). Account closure uses it after a refused attempt (#261). */
@@ -103,8 +114,11 @@ export interface FeedbackAccessValue {
   openReport: () => void;
   /** The report host's sheet registers itself here for `openReport`. Returns the unregister. */
   registerReportOpener: (open: () => void) => () => void;
-  /** Deletes this account's unsent reports from this device. Sign-out does it itself; this is the explicit "clear" in Settings. */
-  clearUnsent: () => Promise<void>;
+  /**
+   * Deletes this account's unsent reports from this device and says what is true afterwards: only "deleted" means they are gone. After
+   * anything else delivery stays off and `deleteFailure` is set until a repeat succeeds. Sign-out does its own; this is Settings'.
+   */
+  clearUnsent: () => Promise<DeleteOutcome>;
   /** Sign-out: stops delivery and deletes this account's unsent notes and screenshots from this device. The server enrollment stays. */
   clearLocal: () => Promise<void>;
   /**
@@ -136,6 +150,7 @@ const NOT_READY: FeedbackAccessValue = {
   status: null,
   scopeKey: null,
   outbox: NO_OUTBOX,
+  deleteFailure: null,
   connect: async () => ({ kind: "unavailable" }),
   disconnect: async () => "unavailable",
   refresh: async () => undefined,
@@ -146,7 +161,7 @@ const NOT_READY: FeedbackAccessValue = {
   subscribeReceipts: () => () => undefined,
   openReport: () => undefined,
   registerReportOpener: () => () => undefined,
-  clearUnsent: async () => undefined,
+  clearUnsent: async () => "unknown",
   clearLocal: async () => undefined,
   flushNow: async () => ({ remaining: 0, attempted: false }),
 };
@@ -199,11 +214,16 @@ export function outboxView(status: OutboxStatus): OutboxView {
   };
 }
 
-/** What the outbox needs from the provider: the account's key, the app's own transport, and where to report a confirmed receipt. */
+/**
+ * What the outbox needs from the provider: the account's key, the app's own transport, where to report a confirmed receipt, and where
+ * to hear that sending may go on. That last one is the provider's own signal and not the window's `online`: when a connection comes
+ * back, who is signed in has to be known before anything is sent.
+ */
 export interface OutboxArguments {
   outboxKey: string;
   send: ReturnType<typeof createProxySend>;
   onReceipt: (receipt: { id: string }) => void;
+  events?: EventTarget;
 }
 
 /**
@@ -214,7 +234,7 @@ export interface OutboxArguments {
  */
 export type CreateOutbox = (options: OutboxArguments) => Promise<DurableFeedback | null>;
 
-export const loadOutbox: CreateOutbox = async ({ outboxKey, send, onReceipt }) => {
+export const loadOutbox: CreateOutbox = async ({ outboxKey, send, onReceipt, events }) => {
   if (typeof indexedDB === "undefined") return null;
   const [{ createDurableFeedback }, { OfflineQueue }] = await Promise.all([
     import("@masra91/framebriar/browser/durable-feedback"),
@@ -232,6 +252,7 @@ export const loadOutbox: CreateOutbox = async ({ outboxKey, send, onReceipt }) =
     queue: new OfflineQueue(accountScope(outboxKey)),
     send,
     onReceipt,
+    ...(events ? { events } : {}),
   });
 };
 
@@ -247,8 +268,28 @@ const createBroadcastChannel = (): AccountChannel | null =>
 
 /** How long sign-out waits for the clear before it carries on (sign-out must never hang on a stuck database). */
 export const SIGN_OUT_CLEAR_LIMIT_MS = 2500;
+/**
+ * How long a tab that was told "the account is ending" stays quiet about that account. The message comes before the session really
+ * ends, so an answer that still names the same account proves nothing yet.
+ */
+export const ACCOUNT_ENDING_MS = 10_000;
+/** How soon to ask again who is signed in, when the last answer did not say. Nothing is sent until one does. */
+export const LOOK_AGAIN_MS = 30_000;
+const LOOK_AGAIN_MAX_MS = 600_000;
 /** How long "too many for now" shows when the server did not say. */
 const RATE_LIMIT_NOTE_MS = 60_000;
+
+/** The outbox on this page, with everything that decides whether it may send. */
+interface MountedOutbox {
+  key: string;
+  box: DurableFeedback | null;
+  events: EventTarget;
+  /** The page was hidden away (`pagehide`), so nothing may restart delivery until `pageshow`. */
+  hidden: boolean;
+  /** Stopped because it was not certain who is signed in. */
+  parked: boolean;
+  deleting?: Promise<DeleteOutcome>;
+}
 
 interface FeedbackAccessProviderProps {
   children: ReactNode;
@@ -289,14 +330,20 @@ function EnabledFeedbackAccessProvider({
   const [signedOut, setSignedOut] = useState(false);
   const [rateLimited, setRateLimited] = useState(false);
   const [outboxState, setOutboxState] = useState<{ key: string; view: OutboxView } | null>(null);
+  const [failedDelete, setFailedDelete] = useState<{ key: string; is: DeleteFailure } | null>(null);
 
   const fetchRef = useRef<typeof fetch | null>(null);
   const idbRef = useRef<IDBFactory | undefined>(undefined);
-  const viewRef = useRef<EnrollmentView | null>(null);
-  /** `parked`: the page was hidden away (`pagehide`), so nothing may restart delivery until `pageshow`. */
-  const boxRef = useRef<{ key: string; box: DurableFeedback | null; parked?: boolean } | null>(
-    null,
-  );
+  /**
+   * The server's newest answer about who is signed in, or null from the moment that became uncertain. Delivery needs it to name the
+   * outbox's own account. What the page SHOWS (`view`) is kept meanwhile; only this decides about sending.
+   */
+  const confirmed = useRef<EnrollmentView | null>(null);
+  /** The account this page last heard of, so it knows there is something to ask again about. */
+  const knownKey = useRef<string | null>(null);
+  /** The account another tab said is ending (null: not known yet here), and until when an answer that still names it is not believed. */
+  const ending = useRef<{ key: string | null; until: number } | null>(null);
+  const boxRef = useRef<MountedOutbox | null>(null);
   const receipts = useRef(new Set<(id: string) => void>());
   const channelRef = useRef<AccountChannel | null>(null);
   const sequence = useRef(0);
@@ -305,28 +352,92 @@ function EnabledFeedbackAccessProvider({
   /** The latest unsent total, for `flushNow` when no outbox is mounted. */
   const unsentRef = useRef(0);
   const limitTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  const lookTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
 
   useEffect(() => {
     fetchRef.current = fetchImpl ?? ((...args) => fetch(...args));
     idbRef.current = indexedDBImpl ?? (typeof indexedDB === "undefined" ? undefined : indexedDB);
-    viewRef.current = view;
   });
 
+  /** The one rule for sending: the page is showing, the server named this account last, and no delete of it is unfinished. */
+  const maySend = useCallback(
+    (entry: MountedOutbox) =>
+      boxRef.current === entry &&
+      !entry.hidden &&
+      confirmed.current?.outboxKey === entry.key &&
+      !deletePending(entry.key),
+    [],
+  );
+
+  /** Starts (or wakes) delivery if the rule allows it. Every start of an outbox goes through here or asks `maySend` itself. */
+  const deliver = useCallback(() => {
+    const entry = boxRef.current;
+    if (!entry?.box || !maySend(entry)) return;
+    const wasParked = entry.parked;
+    entry.parked = false;
+    void entry.box.start().catch(() => undefined);
+    // Reports refused only for want of access may be tried now; the SDK limits how often this counts.
+    if (wasParked && confirmed.current?.status === "connected")
+      entry.events.dispatchEvent(new Event("online"));
+  }, [maySend]);
+
+  /** Who is signed in is no longer certain: stop at once, including a report being sent right now. The reports stay. */
+  const park = useCallback(() => {
+    confirmed.current = null;
+    const entry = boxRef.current;
+    if (!entry || entry.parked) return;
+    entry.parked = true;
+    try {
+      entry.box?.stop();
+    } catch {
+      /* `confirmed` alone already refuses every send */
+    }
+  }, []);
+
+  /** There is no signed-in account here any more: stop, and drop any answer still on its way. */
+  const forget = useCallback(() => {
+    park();
+    sequence.current++;
+    clearTimeout(lookTimer.current);
+    knownKey.current = null;
+  }, [park]);
+
   /** Asks the server what this account's enrollment is. The newest answer wins; an older one that arrives late is dropped. */
-  const refresh = useCallback(async () => {
+  const refresh = useCallback(async function look(): Promise<void> {
     const mine = ++sequence.current;
+    clearTimeout(lookTimer.current);
+    const lookAgain = (ms: number) => {
+      clearTimeout(lookTimer.current);
+      if (knownKey.current) lookTimer.current = setTimeout(() => void look(), ms);
+    };
     const result = await readEnrollment(fetchRef.current ?? undefined);
     if (mine !== sequence.current) return;
     if (result.kind === "ok") {
+      knownKey.current = result.view.outboxKey;
+      const wait =
+        ending.current && [null, result.view.outboxKey].includes(ending.current.key)
+          ? ending.current.until - Date.now()
+          : 0;
+      if (wait > 0) lookAgain(wait);
+      else {
+        ending.current = null;
+        confirmed.current = result.view;
+        deliver();
+      }
       setSignedOut(false);
       setOnline(true);
       setView(result.view);
     } else if (result.kind === "signed-out") {
+      forget();
       setSignedOut(true);
     } else if (result.kind === "offline") {
+      if (!confirmed.current) lookAgain(LOOK_AGAIN_MS);
       setOnline(false);
     } else {
       // The server answered with something unusable: say so, and keep naming the account's storage as before.
+      park();
+      const asked = (result.retryAfterSeconds ?? 0) * 1000;
+      lookAgain(Math.min(Math.max(asked, LOOK_AGAIN_MS), LOOK_AGAIN_MAX_MS));
       setOnline(true);
       setView((previous) => ({
         status: "unavailable",
@@ -336,7 +447,13 @@ function EnabledFeedbackAccessProvider({
         outboxKey: previous?.outboxKey ?? null,
       }));
     }
-  }, []);
+  }, [deliver, forget, park]);
+
+  /** Something may have changed who is signed in: stop first, then ask. */
+  const recheck = useCallback(() => {
+    park();
+    void refresh();
+  }, [park, refresh]);
 
   const noteRateLimit = useCallback((seconds: number | null) => {
     setRateLimited(true);
@@ -347,25 +464,30 @@ function EnabledFeedbackAccessProvider({
 
   // Look at the account when the page loads and each time it could have changed: it came back from the cache or the background
   // (another tab may have signed someone else in), or the connection returned. The status route never calls Framebriar.
+  // Nothing is sent between the event and the answer.
   useEffect(() => {
     const goOffline = () => setOnline(false);
-    const again = () => {
-      if (document.visibilityState !== "hidden") void refresh();
+    const shown = () => {
+      if (document.visibilityState !== "hidden") recheck();
     };
     void refresh();
-    window.addEventListener("online", again);
+    window.addEventListener("online", recheck);
     window.addEventListener("offline", goOffline);
-    window.addEventListener("pageshow", again);
-    document.addEventListener("visibilitychange", again);
-    const timer = limitTimer;
+    window.addEventListener("pageshow", recheck);
+    document.addEventListener("visibilitychange", shown);
+    const limit = limitTimer;
+    const look = lookTimer;
+    const newest = sequence;
     return () => {
-      window.removeEventListener("online", again);
+      window.removeEventListener("online", recheck);
       window.removeEventListener("offline", goOffline);
-      window.removeEventListener("pageshow", again);
-      document.removeEventListener("visibilitychange", again);
-      clearTimeout(timer.current);
+      window.removeEventListener("pageshow", recheck);
+      document.removeEventListener("visibilitychange", shown);
+      newest.current++;
+      clearTimeout(limit.current);
+      clearTimeout(look.current);
     };
-  }, [refresh]);
+  }, [refresh, recheck]);
 
   // The #137 version kept a refresh credential and an owner-less outbox in this browser. Neither exists any more; delete them once.
   useEffect(() => {
@@ -373,35 +495,93 @@ function EnabledFeedbackAccessProvider({
     if (factory) void deleteLegacyDatabases(factory).catch(() => undefined);
   }, []);
 
-  // Another tab ended or switched the account: look again, which stops this tab's delivery and drops its work if the key changed.
+  // Another tab is ending the account: stop this tab's delivery at once, then look again, which drops its work if the key changed.
   useEffect(() => {
     const channel = createChannel();
     channelRef.current = channel;
-    if (channel) channel.onmessage = () => void refresh();
+    if (channel)
+      channel.onmessage = () => {
+        ending.current = { key: knownKey.current, until: Date.now() + ACCOUNT_ENDING_MS };
+        recheck();
+      };
     return () => {
       if (channel) channel.onmessage = null;
       channel?.close();
       channelRef.current = null;
     };
-  }, [createChannel, refresh]);
+  }, [createChannel, recheck]);
 
-  // One send for this provider: it will not even ask the server while the enrollment is not connected, and it hears when the
-  // server says the enrollment (or the rate limit) is the problem.
+  /** Tells the other tabs. Called before this tab clears anything, so they stop first, and again when it is done. */
+  const announceEnding = useCallback(() => {
+    try {
+      channelRef.current?.postMessage("account-ended");
+    } catch {
+      /* other tabs learn on their next look, and the server refuses what they would send */
+    }
+  }, []);
+
+  // Another tab is deleting this account's unsent reports, or has finished: stop, or go on.
+  useEffect(() => {
+    const onStorage = (event: StorageEvent) => {
+      const entry = boxRef.current;
+      if (!entry || event.key !== deleteMarkName(entry.key)) return;
+      if (deletePending(entry.key)) {
+        entry.box?.stop();
+        setFailedDelete({ key: entry.key, is: "unknown" });
+      } else {
+        setFailedDelete(null);
+        deliver();
+      }
+    };
+    window.addEventListener("storage", onStorage);
+    return () => window.removeEventListener("storage", onStorage);
+  }, [deliver]);
+
+  /** Deletes an outbox's reports. The mark is made first and goes only when they are really gone; a second call joins the first. */
+  const deleteUnsent = useCallback((entry: MountedOutbox): Promise<DeleteOutcome> => {
+    const { key, box } = entry;
+    if (!box) return Promise.resolve("unknown");
+    entry.deleting ??= (async () => {
+      markDelete(key);
+      const outcome = await deleteQueued(box);
+      if (outcome === "deleted") unmarkDelete(key);
+      setFailedDelete(outcome === "deleted" ? null : { key, is: outcome });
+      entry.deleting = undefined;
+      return outcome;
+    })();
+    return entry.deleting;
+  }, []);
+
+  // One send per account's outbox, which names that account in every request: it will not even ask the server while the enrollment
+  // is not connected or it is uncertain who is signed in, and it hears when the server says that (or the rate limit) is the problem.
   // Every call the SDK makes to it is counted: that is the one honest signal that a delivery was ATTEMPTED (the SDK skips a report
   // that is still inside its saved retry delay, and never calls the transport for it), which `flushNow` reports (#325).
-  const send = useMemo(() => {
-    const proxy = createProxySend({
-      fetchImpl: (...args) => (fetchRef.current ?? fetch)(...args),
-      isConnected: () => viewRef.current?.status === "connected",
-      onEnrollmentProblem: () => void refresh(),
-      onRateLimited: noteRateLimit,
-    });
-    return ((...args: Parameters<typeof proxy>) => {
-      sendCalls.current++;
-      sendsRunning.current++;
-      return proxy(...args).finally(() => sendsRunning.current--);
-    }) as typeof proxy;
-  }, [refresh, noteRateLimit]);
+  const sendFor = useCallback(
+    (outboxKey: string) => {
+      const proxy = createProxySend({
+        outboxKey,
+        fetchImpl: (...args) => (fetchRef.current ?? fetch)(...args),
+        isConnected: () =>
+          confirmed.current?.outboxKey === outboxKey &&
+          confirmed.current.status === "connected" &&
+          !deletePending(outboxKey),
+        onEnrollmentProblem: () => void refresh(),
+        // Refuse everything until the answer, but let the outbox finish noting this refusal: stopping it here would lose the retry
+        // time, and the same report would go straight out again.
+        onAccountUncertain: () => {
+          confirmed.current = null;
+          void refresh();
+        },
+        onRateLimited: noteRateLimit,
+      });
+      return ((...args: Parameters<typeof proxy>) => {
+        sendCalls.current++;
+        sendsRunning.current++;
+        return proxy(...args).finally(() => sendsRunning.current--);
+      }) as typeof proxy;
+    },
+    [refresh, noteRateLimit],
+  );
 
   const outboxKey = signedOut ? null : (view?.outboxKey ?? null);
 
@@ -413,16 +593,20 @@ function EnabledFeedbackAccessProvider({
     let unregisterAccountClosureCleanup: () => void = () => undefined;
     let box: DurableFeedback | null = null;
     let unsubscribe: (() => void) | undefined;
-    const park = (parked: boolean) => {
-      if (boxRef.current && boxRef.current.box === box) boxRef.current.parked = parked;
+    const entry: MountedOutbox = {
+      key: outboxKey,
+      box: null,
+      events: new EventTarget(),
+      hidden: false,
+      parked: false,
     };
-    const stop = () => {
-      park(true);
-      box?.stop();
+    const hide = () => {
+      entry.hidden = true;
+      if (boxRef.current === entry) park();
     };
-    const resume = () => {
-      park(false);
-      void box?.start().catch(() => undefined);
+    // Showing the page also asks who is signed in (above); that answer starts delivery again.
+    const show = () => {
+      entry.hidden = false;
     };
     void (async () => {
       const factory = idbRef.current;
@@ -430,25 +614,31 @@ function EnabledFeedbackAccessProvider({
       if (cancelled) return;
       const created = await createOutbox({
         outboxKey,
-        send,
+        send: sendFor(outboxKey),
         onReceipt: ({ id }) => {
           for (const listener of receipts.current) listener(id);
         },
+        events: entry.events,
       }).catch(() => null);
       if (cancelled) {
         created?.stop();
         return;
       }
       box = created;
-      boxRef.current = { key: outboxKey, box: created };
+      entry.box = created;
+      boxRef.current = entry;
       unregisterAccountClosureCleanup = registerAccountClosureFeedbackCleanup(async () => {
-        if (boxRef.current?.key === outboxKey) boxRef.current = null;
+        if (boxRef.current?.key === outboxKey) {
+          forget();
+          boxRef.current = null;
+        }
+        announceEnding();
         created?.stop();
         await created?.clear().catch(() => undefined);
         const currentFactory = idbRef.current;
         if (currentFactory)
           await deleteAccountOutbox(currentFactory, outboxKey).catch(() => undefined);
-        channelRef.current?.postMessage("account-ended");
+        announceEnding();
       });
       // Saving must work with no connection at all, so the code that prepares a report is fetched now, not at Send.
       void preload().catch(() => undefined);
@@ -459,26 +649,39 @@ function EnabledFeedbackAccessProvider({
       } else {
         setOutboxState({ key: outboxKey, view: { ...NO_OUTBOX, state: "storage-unavailable" } });
       }
-      window.addEventListener("pagehide", stop);
-      window.addEventListener("pageshow", resume);
-      resume();
+      window.addEventListener("pagehide", hide);
+      window.addEventListener("pageshow", show);
+      // A delete that was asked for and never confirmed (on this page before a reload, or at sign-out) is finished first.
+      if (created && deletePending(outboxKey)) await deleteUnsent(entry);
+      deliver();
     })();
     return () => {
       cancelled = true;
       unregisterAccountClosureCleanup();
-      window.removeEventListener("pagehide", stop);
-      window.removeEventListener("pageshow", resume);
+      window.removeEventListener("pagehide", hide);
+      window.removeEventListener("pageshow", show);
       unsubscribe?.();
       box?.stop();
-      if (boxRef.current?.box === box) boxRef.current = null;
+      if (boxRef.current === entry) boxRef.current = null;
     };
-  }, [outboxKey, createOutbox, preload, send]);
+  }, [
+    outboxKey,
+    createOutbox,
+    preload,
+    sendFor,
+    deliver,
+    park,
+    forget,
+    announceEnding,
+    deleteUnsent,
+  ]);
 
   // Whatever is waiting is tried again once the account is connected (the SDK still honours each report's saved retry time).
   const connected = view?.status === "connected";
   useEffect(() => {
-    if (connected) void boxRef.current?.box?.resume().catch(() => undefined);
-  }, [connected, outboxKey]);
+    const entry = boxRef.current;
+    if (connected && entry?.box && maySend(entry)) void entry.box.resume().catch(() => undefined);
+  }, [connected, outboxKey, maySend]);
 
   const connect = useCallback(
     async (invitation: string): Promise<ConnectResult> => {
@@ -497,6 +700,7 @@ function EnabledFeedbackAccessProvider({
         case "rate-limited":
           return { kind: "rate-limited", retryAfterSeconds: result.retryAfterSeconds };
         case "signed-out":
+          forget();
           setSignedOut(true);
           return { kind: "unavailable" };
         case "offline":
@@ -506,7 +710,7 @@ function EnabledFeedbackAccessProvider({
           return { kind: "unavailable" };
       }
     },
-    [refresh],
+    [refresh, forget],
   );
 
   const disconnect = useCallback(async (): Promise<DisconnectResult> => {
@@ -520,11 +724,12 @@ function EnabledFeedbackAccessProvider({
       return "offline";
     }
     if (result.kind === "signed-out") {
+      forget();
       setSignedOut(true);
       return "signed-out";
     }
     return result.reason;
-  }, [refresh]);
+  }, [refresh, forget]);
 
   const prepareReport = useCallback<FeedbackAccessValue["prepareReport"]>(
     async ({ notes, screenshot, context }) => {
@@ -535,11 +740,18 @@ function EnabledFeedbackAccessProvider({
   );
 
   const saveReport = useCallback<FeedbackAccessValue["saveReport"]>(async (prepared, signal) => {
-    const box = boxRef.current?.box;
-    if (!box) return { ok: false, reason: "unavailable" };
+    const entry = boxRef.current;
+    if (!entry?.box) return { ok: false, reason: "unavailable" };
+    const { key, box } = entry;
     try {
-      const key = boxRef.current?.key;
-      if (!key) return { ok: false, reason: "unavailable" };
+      // A new report must not join ones that are still to be deleted: it would wait with them and go with them. Finish that first.
+      if (deletePending(key)) {
+        const outcome = await deleteUnsent(entry);
+        // The account may have ended or changed while that ran: then this outbox saves nothing more.
+        if (outcome !== "deleted" || boxRef.current !== entry)
+          return { ok: false, reason: "unavailable" };
+        deliver();
+      }
       const saved = await box.enqueue({
         report: prepared.report,
         media: prepared.media,
@@ -552,7 +764,7 @@ function EnabledFeedbackAccessProvider({
     } catch (error) {
       return saveFailure(error);
     }
-  }, []);
+  }, [deleteUnsent, deliver]);
 
   const subscribeReceipts = useCallback<FeedbackAccessValue["subscribeReceipts"]>((listener) => {
     receipts.current.add(listener);
@@ -560,41 +772,40 @@ function EnabledFeedbackAccessProvider({
   }, []);
 
   const clearUnsent = useCallback(async () => {
-    const current = boxRef.current;
-    const box = current?.box;
-    if (!box) return;
-    await box.clear().catch(() => undefined);
-    // The SDK's clear() also stops delivery, so restart it, but only while this is still the mounted account's outbox:
-    // sign-out, account closure, an account switch and unmount all drop the ref, and their outbox must stay stopped.
-    if (boxRef.current !== current || current?.parked) return;
-    void box.start().catch(() => undefined);
-  }, []);
+    const entry = boxRef.current;
+    if (!entry) return "unknown" as const;
+    const outcome = await deleteUnsent(entry);
+    // The SDK's clear() also stops delivery. `deliver` restarts it, but only for the mounted account's outbox (sign-out, account
+    // closure, an account switch and unmount all drop it) and only when nothing is left to delete.
+    deliver();
+    return outcome;
+  }, [deleteUnsent, deliver]);
 
   const clearLocal = useCallback(async () => {
     const current = boxRef.current;
+    // Nothing in the clear may stop sign-out (#325 S1): neither of these throws, and the work below never rejects.
+    forget();
     boxRef.current = null;
+    announceEnding();
     const work = (async () => {
-      // Nothing in the clear may stop sign-out (#325 S1): a throwing stop() must not skip the clear or reject the race.
-      try {
-        current?.box?.stop();
-      } catch {
-        /* the clear below still runs */
-      }
-      await current?.box?.clear().catch(() => undefined);
+      if (!current) return;
+      // Signing out deletes the unsent reports. If that cannot be done or confirmed in time, the mark stays, so they are deleted
+      // and not sent when this account next signs in here.
+      markDelete(current.key);
+      const cleared = current.box !== null && (await deleteQueued(current.box)) === "deleted";
       const factory = idbRef.current;
-      if (current && factory)
-        await deleteAccountOutbox(factory, current.key).catch(() => undefined);
+      const gone = factory
+        ? await deleteAccountOutbox(factory, current.key).catch(() => false)
+        : false;
+      if (cleared || gone) unmarkDelete(current.key);
     })();
     await Promise.race([work, new Promise((done) => setTimeout(done, SIGN_OUT_CLEAR_LIMIT_MS))]);
-    try {
-      channelRef.current?.postMessage("account-ended");
-    } catch {
-      /* other tabs learn on their next look */
-    }
-  }, []);
+    announceEnding();
+  }, [forget, announceEnding]);
 
   const flushNow = useCallback(async (): Promise<FlushResult> => {
-    const box = boxRef.current?.box;
+    const entry = boxRef.current;
+    const box = entry?.box;
     if (!box) return { remaining: unsentRef.current, attempted: false };
     // A send already under way (a background retry that this tap joins) is an attempt too.
     const before = sendCalls.current;
@@ -602,7 +813,10 @@ function EnabledFeedbackAccessProvider({
     let timer: ReturnType<typeof setTimeout> | undefined;
     try {
       await Promise.race([
-        box.start(),
+        (async () => {
+          if (!confirmed.current) await refresh();
+          if (maySend(entry)) await box.start();
+        })(),
         new Promise((done) => {
           timer = setTimeout(done, FLUSH_LIMIT_MS);
         }),
@@ -616,7 +830,7 @@ function EnabledFeedbackAccessProvider({
       remaining: unsentCount(outboxView(box.status())),
       attempted: joined || sendCalls.current > before,
     };
-  }, []);
+  }, [refresh, maySend]);
 
   const reportOpener = useRef<(() => void) | null>(null);
   const openReport = useCallback(() => reportOpener.current?.(), []);
@@ -632,6 +846,7 @@ function EnabledFeedbackAccessProvider({
     [view, signedOut, online, rateLimited],
   );
   const outbox = outboxState && outboxState.key === outboxKey ? outboxState.view : NO_OUTBOX;
+  const deleteFailure = failedDelete && failedDelete.key === outboxKey ? failedDelete.is : null;
   useEffect(() => {
     unsentRef.current = unsentCount(outbox);
   });
@@ -642,6 +857,7 @@ function EnabledFeedbackAccessProvider({
       status,
       scopeKey: outboxKey,
       outbox,
+      deleteFailure,
       connect,
       disconnect,
       refresh,
@@ -660,6 +876,7 @@ function EnabledFeedbackAccessProvider({
       status,
       outboxKey,
       outbox,
+      deleteFailure,
       connect,
       disconnect,
       prepareReport,

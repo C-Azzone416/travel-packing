@@ -103,7 +103,9 @@ declare module "@masra91/framebriar/browser/durable-feedback" {
     start(): Promise<void>;
     resume(): Promise<void>;
     stop(): void;
+    /** Resolves only after the delete is committed. A rejection means the reports may all still be there. */
     clear(): Promise<OutboxStatus>;
+    readonly storage: import("@masra91/framebriar/browser/queue").OfflineQueue;
   }
   export function createDurableFeedback(options: {
     gameId: string;
@@ -116,6 +118,8 @@ declare module "@masra91/framebriar/browser/durable-feedback" {
     };
     onReceipt?: (receipt: { id: string; gameId: string; status: string }) => void;
     onChange?: (status: OutboxStatus) => void;
+    /** Where the outbox hears `online` (the window unless given). It then also retries reports parked as `access-required`. */
+    events?: Pick<EventTarget, "addEventListener" | "removeEventListener">;
     /** Injected so the outbox lives in one database per account (#260). Without it the SDK names the database from the endpoint. */
     queue?: import("@masra91/framebriar/browser/queue").OfflineQueue;
     /** Injected so reports go through the app's own authenticated route instead of the SDK's HTTPS + Bearer transport (#260). */
