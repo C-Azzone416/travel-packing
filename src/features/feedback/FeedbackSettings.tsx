@@ -8,6 +8,7 @@ import { useToast } from "@/components/ui/Toast";
 import { disconnectText, isDisconnectSuccess } from "./disconnect-copy";
 import { unsentCount, useFeedbackAccess, type ConnectResult } from "./FeedbackAccess";
 import type { FeedbackStatus } from "./status";
+import type { DeleteFailure } from "./outbox";
 
 const DATE = new Intl.DateTimeFormat("en-US", { month: "short", day: "numeric", year: "numeric" });
 
@@ -71,6 +72,15 @@ export function connectionBadge(
   return key ? { tone: "remaining", label: BADGE[key] } : null;
 }
 
+/** What is true when unsent reports could not be deleted. None claims they are gone, and only the first two can promise they stay here. */
+export const DELETE_FAILURE_TEXT: Record<DeleteFailure, string> = {
+  kept: "Your unsent reports couldn’t be deleted. They’re still on this device, and they won’t be sent. Try deleting them again.",
+  unknown:
+    "We couldn’t confirm that your unsent reports were deleted. They may still be on this device, and they won’t be sent. Try deleting them again.",
+  failed:
+    "Your unsent reports couldn’t be deleted, because this browser wouldn’t store the change. They’re still on this device and may still be sent. Try deleting them again.",
+};
+
 export const plural = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
 
 export function expiryText(expiresAt: string | null): string | null {
@@ -84,7 +94,7 @@ export function expiryText(expiresAt: string | null): string | null {
 // account and lives on the server, so connecting once works on every device. The invitation lives only in the field until Connect
 // is pressed (then it is cleared) and in the request; nothing here stores or logs it.
 export function FeedbackSettings() {
-  const { available, status, outbox, connect, disconnect, clearUnsent, openReport } =
+  const { available, status, outbox, deleteFailure, connect, disconnect, clearUnsent, openReport } =
     useFeedbackAccess();
   const toast = useToast();
   const fieldId = useId();
@@ -150,9 +160,10 @@ export function FeedbackSettings() {
   async function confirmClear() {
     setConfirmingClear(false);
     setBusy(true);
-    await clearUnsent();
+    const outcome = await clearUnsent();
     setBusy(false);
-    toast.show("Unsent reports deleted from this device.");
+    // Anything else is said by the alert, which stays until the reports are really gone.
+    if (outcome === "deleted") toast.show("Unsent reports deleted from this device.");
   }
 
   return (
@@ -195,7 +206,7 @@ export function FeedbackSettings() {
           Feedback is limited for a moment. Reports wait on this device and send soon.
         </p>
       ) : null}
-      {outbox.waiting > 0 ? (
+      {outbox.waiting > 0 && !deleteFailure ? (
         <p className="tiny muted">
           {plural(outbox.waiting, "report", "reports")} waiting to send on this device.
         </p>
@@ -221,7 +232,21 @@ export function FeedbackSettings() {
             {disconnected.text}
           </p>
         ) : null}
+        {deleteFailure ? (
+          <p>
+            <span aria-hidden="true">⚠ </span>
+            {DELETE_FAILURE_TEXT[deleteFailure]}
+          </p>
+        ) : null}
       </div>
+      {deleteFailure ? (
+        // The person has already confirmed this delete, so the repeat does not ask again.
+        <div className="feedback-actions">
+          <Button variant="secondary" disabled={busy} onClick={confirmClear}>
+            Try deleting again
+          </Button>
+        </div>
+      ) : null}
       {hasRecord && !confirming && !confirmingClear ? (
         // One row: Send feedback (the same sheet as the header button, shown only where that button is on), then Disconnect and, when
         // there are any, Delete unsent reports. On a phone Send feedback has the row to itself (#273, design's spec section 1).
@@ -236,7 +261,7 @@ export function FeedbackSettings() {
           <Button variant="secondary" disabled={busy} onClick={() => setConfirming(true)}>
             Disconnect
           </Button>
-          {unsent > 0 ? (
+          {unsent > 0 && !deleteFailure ? (
             <Button variant="secondary" disabled={busy} onClick={() => setConfirmingClear(true)}>
               Delete unsent reports
             </Button>
@@ -259,7 +284,7 @@ export function FeedbackSettings() {
           </div>
         </div>
       ) : null}
-      {unsent > 0 && !confirmingClear && !(hasRecord && !confirming) ? (
+      {unsent > 0 && !deleteFailure && !confirmingClear && !(hasRecord && !confirming) ? (
         <div className="feedback-actions">
           <Button variant="secondary" disabled={busy} onClick={() => setConfirmingClear(true)}>
             Delete unsent reports

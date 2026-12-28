@@ -472,6 +472,82 @@ describe("two accounts, two devices, a cleared browser", () => {
     expect((await svc.status(A)).outboxKey).not.toBe((await svc.status(B)).outboxKey);
   });
 
+  it("gives a queued report a token only for the account it was queued under", async () => {
+    const svc = service();
+    await connect(svc, A);
+    await connect(svc, B);
+    const [keyA, keyB] = [(await svc.status(A)).outboxKey!, (await svc.status(B)).outboxKey!];
+    const before = fake.urls().length;
+    for (const [owner, key] of [
+      [A, keyB],
+      [B, keyA],
+      [A, ""],
+      [A, `${keyA} `],
+    ] as const)
+      expect(await svc.accessTokenFor(owner, key, true)).toEqual({
+        ok: false,
+        code: "ACCOUNT_CHANGED",
+      });
+    // Not even a refresh: the check comes before the credential.
+    expect(fake.urls()).toHaveLength(before);
+    expect(await svc.accessTokenFor(A, keyA)).toMatchObject({ ok: true });
+    expect(await svc.accessTokenFor(B, keyB)).toMatchObject({ ok: true });
+  });
+
+  it("opens, refreshes and writes nothing of the account made since, whenever the old one is replaced", async () => {
+    const replace = async () => {
+      await db().delete(schema.users).where(eq(schema.users.id, A));
+      await connect(service());
+    };
+    // Before the credential is picked (the first transaction), and while the old one is being refreshed (before the second).
+    for (const [when, refreshes] of [
+      [1, 0],
+      [2, 1],
+    ] as const) {
+      const svc = service();
+      await connect(svc);
+      const key = (await svc.status(A)).outboxKey!;
+      clock += 59 * 60_000; // the cached token is spent, so picking a credential would refresh it
+      const before = fake.count("refresh");
+      let replacement: unknown;
+      const racing = createEnrollmentService({
+        db: intercepting(
+          db(),
+          () => undefined,
+          async (nth) => {
+            if (nth !== when) return;
+            await replace();
+            clock += 59 * 60_000;
+            [replacement] = await rows();
+          },
+        ),
+        client: createFramebriarClient({ fetchImpl: fake.fetch, now }),
+        keys: () => ring,
+        now,
+      });
+      for (const force of [true, false])
+        expect(await racing.accessTokenFor(A, key, force)).toEqual({
+          ok: false,
+          code: "ACCOUNT_CHANGED",
+        });
+      expect(fake.count("refresh") - before).toBe(refreshes);
+      expect(await rows()).toEqual([replacement]);
+      await db().delete(schema.users).where(eq(schema.users.id, A));
+    }
+  });
+
+  it("picks no credential once the account's deletion has started", async () => {
+    const svc = service();
+    await connect(svc);
+    const key = (await svc.status(A)).outboxKey!;
+    await db()
+      .insert(schema.accountDeletions)
+      .values({ userId: A, identityCreatedAt: new Date(clock), setupEmailDigest: "c".repeat(64) });
+    const before = fake.urls().length;
+    expect(await svc.accessTokenFor(A, key)).toEqual({ ok: false, code: "ACCOUNT_CLOSING" });
+    expect(fake.urls()).toHaveLength(before);
+  });
+
   it("a second device or a cleared browser (a new session, a new server instance) sees the same enrollment with no new invitation", async () => {
     await connect(service());
     const other = service();

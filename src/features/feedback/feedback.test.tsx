@@ -71,7 +71,9 @@ const connectedState = {
 beforeEach(() => {
   pathname = "/";
 });
-afterEach(() => vi.restoreAllMocks());
+afterEach(() => {
+  vi.restoreAllMocks();
+});
 
 describe("feedbackBuildSha", () => {
   it("accepts 7 to 40 hex characters and turns everything else into null", () => {
@@ -155,8 +157,10 @@ describe("the provider", () => {
     window.dispatchEvent(new Event("pagehide"));
     expect(h.outbox.box.stop).toHaveBeenCalledTimes(1);
     window.dispatchEvent(new Event("pageshow"));
-    expect(h.outbox.box.start).toHaveBeenCalledTimes(2);
-    await waitFor(() => expect(h.server.count("status")).toBe(2));
+    // Someone else may have signed in meanwhile: not before the server has said who it is.
+    expect(h.outbox.box.start).toHaveBeenCalledTimes(1);
+    await waitFor(() => expect(h.outbox.box.start).toHaveBeenCalledTimes(2));
+    expect(h.server.count("status")).toBe(2);
     view.unmount();
     expect(h.outbox.box.stop).toHaveBeenCalledTimes(2);
   });
@@ -640,6 +644,49 @@ describe("Settings section: disconnect and unsent reports", () => {
     await waitFor(() => expect(h.outbox.box.clear).toHaveBeenCalledTimes(1));
     expect(await screen.findByText("Unsent reports deleted from this device.")).toBeTruthy();
   });
+
+  it.each([
+    [
+      "kept",
+      /couldn’t be deleted\. They’re still on this device, and they won’t be sent/,
+      "finishDelete",
+    ],
+    ["unknown", /couldn’t confirm that .* deleted.* won’t be sent/, "finishDelete"],
+    // Nothing recorded the wish, so nothing is promised and the repeat has to ask again.
+    ["failed", /couldn’t be deleted, because .* may still be sent/, "clear"],
+  ] as const)(
+    "a delete that fails (%s) never claims success, and stays on screen until a repeat works",
+    async (outcome, text, repeat) => {
+      const h = harness(connectedState);
+      h.outbox.box.clear.mockResolvedValueOnce(outcome);
+      mount(
+        h,
+        <>
+          <FeedbackSettings />
+          <FeedbackNotice />
+        </>,
+      );
+      await waitFor(() => expect(h.outbox.box.subscribe).toHaveBeenCalled());
+      h.outbox.status({ items: 2 });
+      const user = userEvent.setup();
+      await user.click(await screen.findByRole("button", { name: "Delete unsent reports" }));
+      await user.click(screen.getByRole("button", { name: "Delete" }));
+      const alert = await screen.findByText(text);
+      expect(alert.closest("[role=alert]")).not.toBeNull();
+      expect(screen.queryByText("Unsent reports deleted from this device.")).toBeNull();
+      expect(screen.queryByText(/waiting to send/)).toBeNull();
+      expect(document.querySelector(".feedback-notice")?.textContent).toMatch(
+        /asked to delete may still be on this device/,
+      );
+      h.outbox.box.clear.mockClear();
+
+      await user.click(screen.getByRole("button", { name: "Try deleting again" }));
+      expect(await screen.findByText("Unsent reports deleted from this device.")).toBeTruthy();
+      expect(screen.queryByText(text)).toBeNull();
+      expect(screen.queryByRole("button", { name: "Try deleting again" })).toBeNull();
+      expect(h.outbox.box[repeat]).toHaveBeenCalledTimes(1);
+    },
+  );
 
   it("says one waiting report in the singular", async () => {
     const h = harness(connectedState);

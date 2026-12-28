@@ -35,6 +35,15 @@ describe("loadOutbox", () => {
     expect(sdk.durable).not.toHaveBeenCalled();
   });
 
+  it("returns null where the browser cannot keep its tabs apart: a report could be sent while another tab deletes it", async () => {
+    vi.stubGlobal("indexedDB", {});
+    vi.stubGlobal("navigator", {});
+    expect(
+      await loadOutbox({ outboxKey: KEY, send: vi.fn() as never, onReceipt: vi.fn() }),
+    ).toBeNull();
+    expect(sdk.durable).not.toHaveBeenCalled();
+  });
+
   it("builds the SDK outbox over a queue named by the account key, with the app's transport and no credential", async () => {
     vi.stubGlobal("indexedDB", {});
     const send = vi.fn();
@@ -51,7 +60,9 @@ describe("loadOutbox", () => {
       endpoint: string;
     };
     expect(options.queue.scope).toBe(`acct-${KEY}`);
-    expect(options.send).toBe(send);
+    // The app's transport, behind the check that the report is still to be sent (outbox.test.ts).
+    expect(options.send).toBeTypeOf("function");
+    expect(send).not.toHaveBeenCalled();
     expect(options.onReceipt).toBe(onReceipt);
     expect(options.gameId).toBe("travel-packing");
     // The SDK insists on an HTTPS endpoint with no credentials, but the injected transport never uses it, and there is no token to give.

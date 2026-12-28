@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import type { NormalizedReport } from "@masra91/framebriar/protocol";
-import { createFakeFeedbackServer } from "@/test/fake-feedback-server";
+import { createFakeFeedbackServer, OUTBOX_KEY_A, OUTBOX_KEY_B } from "@/test/fake-feedback-server";
 import { createProxySend, REPORTS_PATH } from "./delivery";
 
 const report = (over: Partial<NormalizedReport> = {}) =>
@@ -48,7 +48,8 @@ describe("the report request", () => {
       return server.fetch(path, init);
     }) as unknown as typeof fetch;
     const r = withMedia();
-    const result = await createProxySend({ fetchImpl: spy })({ report: r, media: png() });
+    const send = createProxySend({ outboxKey: OUTBOX_KEY_A, fetchImpl: spy });
+    const result = await send({ report: r, media: png() });
     expect(result).toEqual({ id: r.id, gameId: "travel-packing", status: "ready" });
     expect(seen).toHaveLength(1);
     expect(seen[0].path).toBe(REPORTS_PATH);
@@ -58,8 +59,9 @@ describe("the report request", () => {
       credentials: "same-origin",
       redirect: "error",
     });
-    // No Authorization header, no token, no owner id: the only credential is the session cookie the browser adds itself.
-    expect(seen[0].init.headers).toBeUndefined();
+    // No Authorization header, no token, no owner id: the only credential is the session cookie the browser adds itself. The one
+    // header names the account whose outbox the report is in, for the server to compare with that session.
+    expect(seen[0].init.headers).toEqual({ "x-feedback-outbox": OUTBOX_KEY_A });
     const form = seen[0].init.body as FormData;
     expect([...form.keys()].sort()).toEqual(["media", "report"]);
     expect((form.get("report") as Blob).type).toBe("application/json");
@@ -75,13 +77,32 @@ describe("the report request", () => {
       seen.push(init.body as FormData);
       return server.fetch(path, init);
     }) as unknown as typeof fetch;
-    await createProxySend({ fetchImpl: spy })({ report: report(), media: null });
+    await createProxySend({ outboxKey: OUTBOX_KEY_A, fetchImpl: spy })({
+      report: report(),
+      media: null,
+    });
     expect([...seen[0].keys()]).toEqual(["report"]);
+  });
+
+  it("names the account the report was queued under, not the signed-in one, so another account's session refuses it", async () => {
+    const server = createFakeFeedbackServer({ status: "connected", outboxKey: OUTBOX_KEY_B });
+    const onAccountUncertain = vi.fn();
+    const send = createProxySend({
+      outboxKey: OUTBOX_KEY_A,
+      fetchImpl: server.fetch,
+      onAccountUncertain,
+    });
+    expect(await outcome(send({ report: report(), media: null }))).toMatchObject({
+      code: "access-required",
+    });
+    expect(onAccountUncertain).toHaveBeenCalledTimes(1);
+    expect(server.delivered).toEqual([]);
   });
 
   it("does not even ask the server while the enrollment is not connected, and keeps the report", async () => {
     const fetchImpl = vi.fn();
     const send = createProxySend({
+      outboxKey: OUTBOX_KEY_A,
       fetchImpl: fetchImpl as unknown as typeof fetch,
       isConnected: () => false,
     });
@@ -96,7 +117,10 @@ describe("the report request", () => {
     const fetchImpl = vi.fn();
     const controller = new AbortController();
     controller.abort();
-    const send = createProxySend({ fetchImpl: fetchImpl as unknown as typeof fetch });
+    const send = createProxySend({
+      outboxKey: OUTBOX_KEY_A,
+      fetchImpl: fetchImpl as unknown as typeof fetch,
+    });
     expect(
       await outcome(send({ report: report(), media: null, signal: controller.signal })),
     ).toMatchObject({ code: "cancelled" });
@@ -106,7 +130,9 @@ describe("the report request", () => {
 
 describe("what each answer means to the outbox", () => {
   const run = (fetchImpl: typeof fetch, options = {}, r = report(), media: Blob | null = null) =>
-    outcome(createProxySend({ fetchImpl, ...options })({ report: r, media }));
+    outcome(
+      createProxySend({ outboxKey: OUTBOX_KEY_A, fetchImpl, ...options })({ report: r, media }),
+    );
 
   it("accepts only a 200 that names this report, this game, and ready", async () => {
     const r = report();
@@ -128,11 +154,22 @@ describe("what each answer means to the outbox", () => {
   it.each([
     [401, "UNAUTHENTICATED"],
     [403, "FORBIDDEN"],
-  ])("a %s is access-required (kept, retried later)", async (status, code) => {
-    expect(await run(answer(status, { v: 1, error: code }))).toMatchObject({
-      code: "access-required",
-    });
-  });
+    [409, "ACCOUNT_CHANGED"],
+  ])(
+    "a %s %s is access-required (kept, retried later) and puts the account in doubt",
+    async (status, code) => {
+      const onAccountUncertain = vi.fn();
+      const onEnrollmentProblem = vi.fn();
+      expect(
+        await run(answer(status, { v: 1, error: code }), {
+          onAccountUncertain,
+          onEnrollmentProblem,
+        }),
+      ).toMatchObject({ code: "access-required" });
+      expect(onAccountUncertain).toHaveBeenCalledTimes(1);
+      expect(onEnrollmentProblem).not.toHaveBeenCalled();
+    },
+  );
 
   it.each(["NOT_CONNECTED", "NEEDS_RECONNECT", "EXPIRED", "REVOKED", "DISABLED"] as const)(
     "a 409 %s is access-required and tells the app at once",
@@ -220,7 +257,7 @@ describe("what each answer means to the outbox", () => {
     }) as unknown as typeof fetch;
     expect(
       await outcome(
-        createProxySend({ fetchImpl: aborting })({
+        createProxySend({ outboxKey: OUTBOX_KEY_A, fetchImpl: aborting })({
           report: report(),
           media: null,
           signal: controller.signal,

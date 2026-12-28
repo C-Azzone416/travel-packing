@@ -1,5 +1,6 @@
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { FEEDBACK_OUTBOX_HEADER } from "@/lib/feedback-outbox-header";
 import { createFakeAuth, type FakeAuth } from "@/server/auth/__fixtures__/fake-auth";
 import { parseAllowlist } from "@/server/auth/allowlist";
 import { setAuthLogSink } from "@/server/auth/safe-log";
@@ -7,7 +8,8 @@ import { createMigratedDb, resetData } from "../db/__fixtures__/db";
 import type { Db } from "../db/retention";
 import * as schema from "../db/schema";
 import { createFakeService, type FakeService } from "./__fixtures__/fake-service";
-import { createEnrollmentService } from "./enrollment-service";
+import { createEnrollmentService, outboxKeyFor } from "./enrollment-service";
+import { accountGeneration } from "./enrollment-store";
 import { FRAMEBRIAR_ENDPOINT, createFramebriarClient } from "./framebriar-client";
 import { parseKeyRing } from "./key-ring";
 import {
@@ -37,6 +39,10 @@ let fake: FakeService;
 let auth: FakeAuth;
 let clock = Date.parse("2026-10-26T12:00:00Z");
 let logs: unknown[][];
+/** The outbox a report says it was queued in: the connected account's own, unless a test says otherwise. */
+let outboxKey = "";
+const ownOutboxKey = async (ownerId = OWNER.userId) =>
+  outboxKeyFor(ownerId, await accountGeneration(ctx.db as unknown as Db, ownerId));
 
 beforeAll(async () => {
   ctx = await createMigratedDb();
@@ -50,6 +56,7 @@ beforeEach(async () => {
   fake = createFakeService(() => clock);
   auth = createFakeAuth([OWNER, OTHER]);
   logs = [];
+  outboxKey = "an-outbox-nobody-here-owns";
   setAuthLogSink((line) => logs.push([line]));
   for (const level of ["log", "info", "warn", "error", "debug"] as const)
     vi.spyOn(console, level).mockImplementation((...args) => void logs.push(args));
@@ -80,6 +87,14 @@ function routesFor(
   });
 }
 
+const serviceFor = () =>
+  createEnrollmentService({
+    db: ctx.db as unknown as Db,
+    client: createFramebriarClient({ fetchImpl: fake.fetch, now: () => clock }),
+    keys: () => parseKeyRing(JSON.stringify({ current: "k1", keys: { k1: KEY } })),
+    now: () => clock,
+  });
+
 const signIn = (who = OWNER) => auth.signInWithPassword(who.email, who.password);
 const url = (path: string) => `${PREVIEW}/api/feedback/${path}`;
 const post = (path: string, body: unknown, headers: Record<string, string> = {}) =>
@@ -96,6 +111,7 @@ async function connected(routes = routesFor()) {
   const invitation = fake.issueInvitation();
   const response = await routes.redeem(post("enrollment/redeem", { invitation }));
   expect(response.status).toBe(200);
+  outboxKey = await ownOutboxKey();
   return { routes, invitation };
 }
 
@@ -140,7 +156,7 @@ function reportRequest(
   for (const [name, value] of Object.entries(extra)) form.set(name, value);
   return new Request(url("reports"), {
     method: "POST",
-    headers: { origin: PREVIEW, ...headers },
+    headers: { origin: PREVIEW, [FEEDBACK_OUTBOX_HEADER]: outboxKey, ...headers },
     body: form,
   });
 }
@@ -516,13 +532,17 @@ describe("enrollment routes", () => {
   it("a missing key ring makes every enrollment route unavailable (and the status says so), with no network call", async () => {
     const routes = routesFor({ VERCEL_ENV: "preview" }, "");
     await signIn();
+    // The report is this account's own, so the answer below is about the missing ring and nothing else.
+    outboxKey = await ownOutboxKey();
     expect(await body(await routes.status(get("enrollment")))).toMatchObject({
       status: "unavailable",
     });
     expect(
       (await routes.redeem(post("enrollment/redeem", { invitation: "A".repeat(43) }))).status,
     ).toBe(503);
-    expect((await routes.reports(reportRequest(reportFor(null), null))).status).toBe(503);
+    const report = await routes.reports(reportRequest(reportFor(null), null));
+    expect(report.status).toBe(503);
+    expect(await body(report)).toEqual({ v: 1, error: "UNAVAILABLE" });
     expect(fake.urls()).toEqual([]);
   });
 
@@ -557,8 +577,109 @@ describe("enrollment routes", () => {
     expect(await body(await routes.status(get("enrollment")))).toMatchObject({
       status: "not-connected",
     });
-    expect((await routes.reports(reportRequest(reportFor(null), null))).status).toBe(409);
+    outboxKey = await ownOutboxKey(OTHER.userId);
+    const response = await routes.reports(reportRequest(reportFor(null), null));
+    expect(response.status).toBe(409);
+    expect(await body(response)).toEqual({ v: 1, error: "NOT_CONNECTED" });
     expect(fake.delivered()).toEqual([]);
+  });
+});
+
+describe("a queued report belongs to the account that queued it", () => {
+  /** Both accounts are connected, so a report would go out under whichever credential the server picked. */
+  async function bothConnected() {
+    const { routes } = await connected();
+    const first = outboxKey;
+    auth.current = { userId: OTHER.userId, email: OWNER.email };
+    const redeemed = await routes.redeem(
+      post("enrollment/redeem", { invitation: fake.issueInvitation() }),
+    );
+    expect(redeemed.status).toBe(200);
+    return { routes, first, second: await ownOutboxKey(OTHER.userId) };
+  }
+
+  it("is refused in another account's session before any credential is used, and changes nothing for either", async () => {
+    const { routes, first, second } = await bothConnected();
+    const before = fake.urls().length;
+    outboxKey = first;
+    const media = png();
+    for (const request of [
+      reportRequest(reportFor(null), null),
+      reportRequest(reportFor(media), media),
+    ]) {
+      const response = await routes.reports(request);
+      expect(response.status).toBe(409);
+      expect(await body(response)).toEqual({ v: 1, error: "ACCOUNT_CHANGED" });
+    }
+    expect(fake.urls()).toHaveLength(before);
+    expect(fake.delivered()).toEqual([]);
+
+    // The session's own reports still go, and so do the first account's once it is the one signed in.
+    outboxKey = second;
+    expect((await routes.reports(reportRequest(reportFor(null), null))).status).toBe(200);
+    auth.current = { userId: OWNER.userId, email: OWNER.email };
+    outboxKey = first;
+    expect((await routes.reports(reportRequest(reportFor(null), null))).status).toBe(200);
+  });
+
+  it("is refused when the same person's account was closed and made again since", async () => {
+    const { routes } = await connected();
+    const old = outboxKey;
+    await (ctx.db as unknown as Db).delete(schema.users);
+    await connected(routes);
+    expect(outboxKey).not.toBe(old);
+    outboxKey = old;
+    const response = await routes.reports(reportRequest(reportFor(null), null));
+    expect(await body(response)).toEqual({ v: 1, error: "ACCOUNT_CHANGED" });
+    expect(fake.delivered()).toEqual([]);
+  });
+
+  it.each([401, 403] as const)(
+    "a late %s about an old connection does not end the one made since, though both are at the same revision",
+    async (status) => {
+      const { routes } = await connected();
+      const [old] = await (ctx.db as unknown as Db).select().from(schema.framebriarEnrollments);
+      const reconnecting = createFeedbackRoutes({
+        getAuth: async () => ({ provider: auth, allowlist: parseAllowlist(OWNER.email) }),
+        getService: async () => serviceFor(),
+        client: {
+          ...createFramebriarClient({ fetchImpl: fake.fetch, now: () => clock }),
+          // While Framebriar is answering about the old connection, the person disconnects and connects again.
+          submitReport: async () => {
+            await routes.disconnect(post("enrollment/disconnect", {}));
+            await connected(routes);
+            return { kind: "rejected" as const, status: 403 };
+          },
+        },
+        env: { VERCEL_ENV: "preview" },
+        now: () => clock,
+      });
+      if (status === 401) {
+        // Directly: the route retries a 401 with the current connection first.
+        const access = await serviceFor().accessTokenFor(OWNER.userId, outboxKey);
+        if (!access.ok) throw new Error("no token");
+        await routes.disconnect(post("enrollment/disconnect", {}));
+        await connected(routes);
+        await serviceFor().markEnded(access.enrollment, "revoked");
+      } else await reconnecting.reports(reportRequest(reportFor(null), null));
+      const [now] = await (ctx.db as unknown as Db).select().from(schema.framebriarEnrollments);
+      expect(now).toMatchObject({ state: "active", revision: old!.revision });
+      expect(now!.credentials).not.toBe(old!.credentials);
+      expect(await body(await routes.status(get("enrollment")))).toMatchObject({
+        status: "connected",
+      });
+    },
+  );
+
+  it("is refused when it does not say who queued it, with an answer an older page retries", async () => {
+    const { routes } = await connected();
+    const before = fake.urls().length;
+    const request = reportRequest(reportFor(null), null);
+    request.headers.delete(FEEDBACK_OUTBOX_HEADER);
+    const response = await routes.reports(request);
+    expect(response.status).toBe(503);
+    expect(await body(response)).toEqual({ v: 1, error: "CLIENT_OUTDATED" });
+    expect(fake.urls()).toHaveLength(before);
   });
 });
 
@@ -666,7 +787,11 @@ describe("the report proxy", () => {
     const { routes } = await connected();
     const json = new Request(url("reports"), {
       method: "POST",
-      headers: { origin: PREVIEW, "content-type": "application/json" },
+      headers: {
+        origin: PREVIEW,
+        [FEEDBACK_OUTBOX_HEADER]: outboxKey,
+        "content-type": "application/json",
+      },
       body: JSON.stringify(reportFor(null)),
     });
     expect((await routes.reports(json)).status).toBe(415);
@@ -678,7 +803,7 @@ describe("the report proxy", () => {
         await routes.reports(
           new Request(url("reports"), {
             method: "POST",
-            headers: { origin: PREVIEW },
+            headers: { origin: PREVIEW, [FEEDBACK_OUTBOX_HEADER]: outboxKey },
             body: wrongPart,
           }),
         )
@@ -696,7 +821,7 @@ describe("the report proxy", () => {
         await routes.reports(
           new Request(url("reports"), {
             method: "POST",
-            headers: { origin: PREVIEW },
+            headers: { origin: PREVIEW, [FEEDBACK_OUTBOX_HEADER]: outboxKey },
             body: wrongMedia,
           }),
         )
@@ -713,7 +838,7 @@ describe("the report proxy", () => {
         await routes.reports(
           new Request(url("reports"), {
             method: "POST",
-            headers: { origin: PREVIEW },
+            headers: { origin: PREVIEW, [FEEDBACK_OUTBOX_HEADER]: outboxKey },
             body: bigReport,
           }),
         )
@@ -724,6 +849,7 @@ describe("the report proxy", () => {
       method: "POST",
       headers: {
         origin: PREVIEW,
+        [FEEDBACK_OUTBOX_HEADER]: outboxKey,
         "content-type": "multipart/form-data; boundary=x",
         "content-length": String(20 * 1024 * 1024),
       },
@@ -736,6 +862,7 @@ describe("the report proxy", () => {
   it("answers by enrollment state: not connected, expired, revoked, disabled; the status route then agrees", async () => {
     const routes = routesFor();
     await signIn();
+    outboxKey = await ownOutboxKey();
     const send = async () => routes.reports(reportRequest(reportFor(null), null));
     expect(await body(await send())).toEqual({ v: 1, error: "NOT_CONNECTED" });
 
@@ -798,7 +925,11 @@ describe("the report proxy", () => {
       getAuth: async () => ({ provider: auth, allowlist: parseAllowlist(OWNER.email) }),
       getService: async () =>
         ({
-          accessToken: async () => ({ ok: true as const, token: "t".repeat(32) }),
+          accessTokenFor: async () => ({
+            ok: true as const,
+            token: "t".repeat(32),
+            enrollment: {},
+          }),
         }) as never,
       client: forged,
       env: { VERCEL_ENV: "preview" },

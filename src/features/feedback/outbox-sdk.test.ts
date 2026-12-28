@@ -274,7 +274,9 @@ describe("no default transport or token path", () => {
       "src/features/feedback/FeedbackAccess.tsx",
       "utf8",
     );
-    expect(source).toMatch(/createDurableFeedback\(\{[\s\S]*?\bsend,/);
+    expect(source).toMatch(
+      /createDurableFeedback\(\{[\s\S]*?\bsend: guardedSend\(queue, outboxKey, send\),/,
+    );
     expect(source).not.toMatch(/getToken\s*:/);
   });
 });

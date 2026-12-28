@@ -192,6 +192,11 @@ export const CLI_INSTALL_STEP = [
   "- name: Install the locked Vercel CLI",
   "run: npm ci --prefix tools/vercel-cli --ignore-scripts",
 ];
+/** Removes known-vulnerable bundled code from the CLI and denies run-time builder installs, before the CLI is on the PATH. */
+export const CLI_HARDEN_STEP = [
+  "- name: Harden the locked Vercel CLI",
+  "run: node tools/vercel-cli/harden.mjs",
+];
 export const CLI_PATH_STEP = [
   "- name: Put the locked Vercel CLI on the PATH",
   'run: echo "$GITHUB_WORKSPACE/tools/vercel-cli/node_modules/.bin" >> "$GITHUB_PATH"',
@@ -477,6 +482,7 @@ export function checkDeployWorkflow(workflow: string): string[] {
     ["Check the deploy environment", DEPLOY_ENV_STEP, "deployment environment check"],
     ["Install without package credential", PUBLIC_INSTALL_STEP, "anonymous public install"],
     ["Install the locked Vercel CLI", CLI_INSTALL_STEP, "locked Vercel CLI install"],
+    ["Harden the locked Vercel CLI", CLI_HARDEN_STEP, "Vercel CLI hardening"],
     ["Put the locked Vercel CLI on the PATH", CLI_PATH_STEP, "Vercel CLI PATH"],
     ["Delete superseded Preview deployments", CLEANUP_STEP, "Preview cleanup"],
   ] as const) {
@@ -718,11 +724,17 @@ export function checkDeployWorkflow(workflow: string): string[] {
       "the Vercel CLI must not be run with npx (it could resolve a new dependency graph)",
     );
   const cliInstallAt = workflow.indexOf("npm ci --prefix tools/vercel-cli");
+  const cliHardenAt = workflow.indexOf("node tools/vercel-cli/harden.mjs");
   const cliPathAt = workflow.indexOf("tools/vercel-cli/node_modules/.bin");
   const firstCliUseAt = workflow.indexOf("vercel pull --yes");
-  if (!(cliInstallAt >= 0 && cliInstallAt < cliPathAt && cliPathAt < firstCliUseAt)) {
+  if (!(
+    cliInstallAt >= 0 &&
+    cliInstallAt < cliHardenAt &&
+    cliHardenAt < cliPathAt &&
+    cliPathAt < firstCliUseAt
+  )) {
     problems.push(
-      "the order must be: install the locked Vercel CLI, put it on the PATH, then the first vercel command",
+      "the order must be: install the locked Vercel CLI, harden it, put it on the PATH, then the first vercel command",
     );
   }
   // The e2e build exists only inside a CI run; a deploy builds its own, exactly as production does.
@@ -838,6 +850,7 @@ export const PR_ACTIONS = [
  */
 const PR_VERCEL_LINES: readonly string[] = [
   "npm ci --prefix tools/vercel-cli --ignore-scripts",
+  "node tools/vercel-cli/harden.mjs",
   "tools/vercel-cli/node_modules/.bin/vercel --version",
   "node --test tools/vercel-cli/compatibility.test.mjs",
   "npm run check:preview-feedback-in-build -- .vercel/output .next",
@@ -1104,6 +1117,7 @@ export function checkCiWorkflow(workflow: string): string[] {
     ["npm run check:workflows", "workflow contract"],
     ["npm run check:audit", "dependency audit gate"],
     ["npm ci --prefix tools/vercel-cli --ignore-scripts", "locked Vercel CLI install"],
+    ["node tools/vercel-cli/harden.mjs", "locked Vercel CLI hardening"],
     ["tools/vercel-cli/node_modules/.bin/vercel --version", "locked Vercel CLI version"],
     ["npm run lint", "lint"],
     ["npm run typecheck", "typecheck"],

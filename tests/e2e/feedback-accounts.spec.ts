@@ -105,6 +105,49 @@ test("a session that simply changes (no Sign out click) still clears the first a
   expect(await fakeFramebriar.delivered()).toEqual([]);
 });
 
+test("two tabs: when the session changes in one, the other never sends the first account's report through it", async ({
+  page,
+  context,
+}) => {
+  await firstAccountWithAWaitingReport(page);
+  const [database] = await accountOutboxDatabases(page);
+  const firstKey = database!.slice("framebriar-v1-acct-".length);
+
+  // Someone else signs in and connects in a second tab. The first tab is not told.
+  await context.clearCookies();
+  const other = await context.newPage();
+  await fakeFramebriar.setOffline(false);
+  await signIn(other, SECOND_EMAIL);
+  await expect(other).toHaveURL(/\/$/);
+  await openSettingsFromNav(other);
+  await connectFeedback(other);
+
+  // The route itself, asked from the first tab with the first account's key: refused, though the session is connected.
+  const answer = await page.evaluate(async (outboxKey) => {
+    const form = new FormData();
+    const report = { v: 1, id: crypto.randomUUID(), gameId: "travel-packing", buildSha: null };
+    form.append(
+      "report",
+      new Blob([JSON.stringify(report)], { type: "application/json" }),
+      "report.json",
+    );
+    const response = await fetch("/api/feedback/reports", {
+      method: "POST",
+      headers: { "x-feedback-outbox": outboxKey },
+      body: form,
+    });
+    return ((await response.json()) as { error: string }).error;
+  }, firstKey);
+  expect(answer).toBe("ACCOUNT_CHANGED");
+
+  // Back in the first tab: it now belongs to the second account, with none of the first one's report in it.
+  await page.bringToFront();
+  await page.evaluate(() => window.dispatchEvent(new Event("pageshow")));
+  await expect(page.getByText(/waiting to send on this device/)).toHaveCount(0);
+  await page.waitForTimeout(4000);
+  expect(await fakeFramebriar.delivered()).toEqual([]);
+});
+
 test("signed out, nothing is delivered: the waiting report is gone and the service hears nothing", async ({
   page,
 }) => {

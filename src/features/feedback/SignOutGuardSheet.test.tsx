@@ -61,7 +61,7 @@ async function setup(
   const outbox = createFakeOutbox();
   outbox.box.clear.mockImplementation(async () => {
     order.push("clear");
-    return OUTBOX_STATUS;
+    return "deleted";
   });
   render(
     <ToastProvider>
@@ -466,6 +466,34 @@ describe("sign-out warning, other states", () => {
     act(() => void window.dispatchEvent(new Event("offline")));
     expect(screen.getByText("You’re offline, so these can’t be sent right now.")).toBeTruthy();
     expect(screen.queryByText("Feedback isn’t connected, so these can’t be sent.")).toBeNull();
+  });
+
+  it("reports whose delete failed are not offered for sending", async () => {
+    const outbox = createFakeOutbox();
+    outbox.box.deletePending.mockResolvedValue(true);
+    outbox.box.finishDelete.mockResolvedValue("kept");
+    const signOut = vi.fn(async () => undefined);
+    render(
+      <ToastProvider>
+        <FeedbackAccessProvider
+          enabled
+          fetchImpl={createFakeFeedbackServer({ status: "connected" }).fetch}
+          createOutbox={outbox.create}
+          indexedDBImpl={createMemoryIdb().factory}
+          preload={async () => undefined}
+          createChannel={() => null}
+        >
+          {ui(signOut, "nav")}
+        </FeedbackAccessProvider>
+      </ToastProvider>,
+    );
+    await waitFor(() => expect(outbox.box.finishDelete).toHaveBeenCalledTimes(1));
+    await outbox.status({ items: 1 });
+    await userEvent.setup().click(signOutButton());
+    await screen.findByRole("dialog");
+    expect(screen.getByText("You asked to delete these, so they aren’t being sent.")).toBeTruthy();
+    expect(names()).toEqual(["Sign out anyway", "Stay signed in"]);
+    expect(outbox.box.start).not.toHaveBeenCalled();
   });
 
   it("a signOut that throws returns the sheet to its choices", async () => {

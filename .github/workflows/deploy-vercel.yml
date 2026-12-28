@@ -108,6 +108,11 @@ jobs:
       - name: Install the locked Vercel CLI
         run: npm ci --prefix tools/vercel-cli --ignore-scripts
 
+      # Before anything can run it: removes the vulnerable archive library compiled into the CLI's scripts and allows only the builders
+      # this app uses, none of them installed at run time. Hash-checked, so a changed CLI stops here (tools/vercel-cli/README.md).
+      - name: Harden the locked Vercel CLI
+        run: node tools/vercel-cli/harden.mjs
+
       - name: Put the locked Vercel CLI on the PATH
         run: echo "$GITHUB_WORKSPACE/tools/vercel-cli/node_modules/.bin" >> "$GITHUB_PATH"
 
