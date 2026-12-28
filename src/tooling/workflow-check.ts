@@ -1429,6 +1429,8 @@ function stepsOf(job: string, needle: string): string[] {
 /**
  * The locked Vercel CLI (#208): tools/vercel-cli/package.json names the exact version the workflow pins, the lockfile resolves
  * that version, and every package in the lockfile has an integrity hash and comes from the npm registry. Returns the broken rules.
+ * The only other dependencies allowed are the fixed releases harden.mjs loads instead of old bundled libraries (#663): npm aliases
+ * named `fixed-*`, each at an exact version.
  */
 export function checkVercelCliLock(
   workflow: string,
@@ -1446,14 +1448,17 @@ export function checkVercelCliLock(
     return ["tools/vercel-cli/package.json or package-lock.json is not valid JSON"];
   }
   if (!pinned) problems.push("the workflow does not pin VERCEL_CLI_VERSION");
-  const dependencies = Object.entries(pkg.dependencies ?? {});
+  const fixedRelease = /^npm:(?:@[a-z0-9._-]+\/)?[a-z0-9._-]+@\d+\.\d+\.\d+$/;
+  const dependencies = Object.entries(pkg.dependencies ?? {}).filter(
+    ([name, spec]) => !(/^fixed-[a-z0-9-]+$/.test(name) && fixedRelease.test(spec)),
+  );
   if (
     dependencies.length !== 1 ||
     dependencies[0][0] !== "vercel" ||
     dependencies[0][1] !== pinned
   ) {
     problems.push(
-      "tools/vercel-cli/package.json must depend on exactly vercel at the version the workflow pins",
+      "tools/vercel-cli/package.json must depend on exactly vercel at the version the workflow pins (plus exact fixed-* releases)",
     );
   }
   const packages = lock.packages ?? {};

@@ -2129,6 +2129,27 @@ describe("checkVercelCliLock", () => {
       /must depend on exactly vercel/,
     ],
     [
+      "a fixed release with a range",
+      pkg.replace('"vercel": "64.5.0"', '"vercel": "64.5.0", "fixed-x": "npm:semver@^6.3.2"'),
+      lock,
+      /must depend on exactly vercel/,
+    ],
+    [
+      "a fixed release from outside npm",
+      pkg.replace(
+        '"vercel": "64.5.0"',
+        '"vercel": "64.5.0", "fixed-x": "github:npm/node-semver#v6.3.2"',
+      ),
+      lock,
+      /must depend on exactly vercel/,
+    ],
+    [
+      "a fixed release under another name",
+      pkg.replace('"vercel": "64.5.0"', '"vercel": "64.5.0", "x": "npm:semver@6.3.2"'),
+      lock,
+      /must depend on exactly vercel/,
+    ],
+    [
       "an empty lockfile",
       pkg,
       '{"lockfileVersion":3,"packages":{}}',
