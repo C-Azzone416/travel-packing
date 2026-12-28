@@ -1,12 +1,24 @@
-// Offline contracts used by the locked NFT and Python-analysis builders.
+// Offline contracts used by the locked NFT and Python-analysis builders, and the proof that no old tar is installed.
 // Run after npm ci --prefix tools/vercel-cli --ignore-scripts:
 // node --test tools/vercel-cli/compatibility.test.mjs
 import assert from "node:assert/strict";
-import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import {
+  mkdtempSync,
+  mkdirSync,
+  readFileSync,
+  readdirSync,
+  readlinkSync,
+  rmSync,
+  statSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
-import { join, relative } from "node:path";
+import { dirname, join, relative, sep } from "node:path";
 import { createRequire } from "node:module";
 import { after, test } from "node:test";
+import { fileURLToPath } from "node:url";
 import { match } from "minimatch";
 
 const require = createRequire(import.meta.url);
@@ -143,4 +155,202 @@ module.exports = name => fs.readFileSync(path.join(__dirname, 'assets', name + '
     "assets/folder/leaf.json",
     "entry.js",
   ]);
+});
+
+// ---- tar: no copy older than 8.0.2, and every extraction path that is left works --------------------------------------
+const modules = fileURLToPath(new URL("./node_modules", import.meta.url));
+const gyp = createRequire(
+  new URL("./node_modules/@mapbox/node-pre-gyp/package.json", import.meta.url),
+);
+const fun = createRequire(new URL("./node_modules/@vercel/fun/package.json", import.meta.url));
+const cli = createRequire(new URL("./node_modules/vercel/package.json", import.meta.url));
+const tar = gyp("tar");
+const NATIVE = [
+  "darwin-arm64",
+  "darwin-x64",
+  "linux-arm64",
+  "linux-arm64-musl",
+  "linux-x64",
+  "linux-x64-musl",
+  "win32-arm64",
+  "win32-x64",
+].map((target) => `@vercel/vc-native-${target}`);
+
+const installedFiles = () =>
+  readdirSync(modules, { recursive: true, withFileTypes: true })
+    .filter((entry) => entry.isFile())
+    .map((entry) => join(entry.parentPath, entry.name));
+
+test("the only node-tar installed is a fixed 8.x: no old package, no copy bundled in a script or a binary", () => {
+  const files = installedFiles();
+  const packages = files
+    .filter((file) => /[\\/]node_modules[\\/]tar[\\/]package\.json$/.test(file))
+    .map((file) => ({
+      dir: dirname(file),
+      version: JSON.parse(readFileSync(file, "utf8")).version,
+    }));
+  assert.deepEqual(names(packages.map(({ dir }) => join(root, relative(modules, dir)))), [
+    "@mapbox/node-pre-gyp/node_modules/tar",
+  ]);
+  assert.equal(require("semver").gte(packages[0].version, "8.0.2"), true, packages[0].version);
+
+  // Advisories and `npm audit` see packages, not code compiled into another one, so look for node-tar's own identifiers in
+  // everything else that can run (scripts, and any file over 5 MB, which is where a compiled CLI would be).
+  const marker = /PathReservations|TAR_ENTRY_(?:INVALID|ERROR|INFO)|TAR_BAD_ARCHIVE/;
+  assert.equal(
+    marker.test(readFileSync(join(packages[0].dir, "dist/commonjs/index.js"), "latin1")),
+    true,
+  );
+  const bundled = files.filter(
+    (file) =>
+      !file.startsWith(packages[0].dir + sep) &&
+      (/\.(?:[cm]?js|node|wasm)$/.test(file) || statSync(file).size > 5_000_000) &&
+      marker.test(readFileSync(file, "latin1")),
+  );
+  assert.deepEqual(
+    bundled.map((file) => relative(modules, file)),
+    [],
+  );
+});
+
+test("the builders and native CLI that carry an old tar are replaced by an inert Vercel package", () => {
+  for (const name of ["@vercel/container", "@vercel/go", ...NATIVE]) {
+    assert.equal(cli(`${name}/package.json`).name, "@vercel/error-utils", name);
+  }
+  for (const name of ["@vercel/container", "@vercel/go"]) {
+    assert.equal(cli(name).build, undefined, name);
+  }
+  // Even when asked for, the native binary is not there to run: the launcher uses the locked JavaScript CLI.
+  const run = spawnSync(process.execPath, [cli.resolve("vercel/dist/vc.js"), "--version"], {
+    encoding: "utf8",
+    env: { PATH: process.env.PATH, HOME: root, CI: "1", VERCEL_CLI_USE_NATIVE_BINARY: "1" },
+  });
+  assert.equal(run.status, 0, run.stderr);
+  assert.equal(run.stdout.trim(), cli("vercel/package.json").version);
+});
+
+/** A gzipped archive shaped like the Node and Python downloads: one top folder, an executable and a chain of symlinks. */
+async function runtimeArchive() {
+  const from = mkdtempSync(join(root, "runtime-"));
+  mkdirSync(join(from, "top/bin"), { recursive: true });
+  writeFileSync(join(from, "top/bin/python3.6"), "#!/bin/sh\necho ok\n", { mode: 0o755 });
+  symlinkSync("python3.6", join(from, "top/bin/python3"));
+  symlinkSync("python3", join(from, "top/bin/python"));
+  writeFileSync(join(from, "top/large.bin"), Buffer.alloc(3_000_000, 7));
+  const file = join(from, "runtime.tgz");
+  await tar.create({ file, gzip: true, cwd: from }, ["top"]);
+  return file;
+}
+
+/** An archive that tries to write `escaped.txt` beside the extraction folder, through a symlink or a `..` path. */
+async function hostileArchive(kind) {
+  const file = join(mkdtempSync(join(root, "hostile-")), "hostile.tgz");
+  const entries =
+    kind === "symlink"
+      ? [
+          new tar.WriteEntry({ path: "top/out", type: "SymbolicLink", linkpath: "../.." }),
+          new tar.WriteEntry({ path: "top/out/escaped.txt" }, "escaped"),
+        ]
+      : [new tar.WriteEntry({ path: "top/../../escaped.txt" }, "escaped")];
+  await tar.create({ file, gzip: true }, entries);
+  return file;
+}
+
+function assertRuntime(dest) {
+  assert.equal(readFileSync(join(dest, "bin/python"), "utf8"), "#!/bin/sh\necho ok\n");
+  assert.equal(readlinkSync(join(dest, "bin/python")), "python3");
+  assert.equal(statSync(join(dest, "bin/python3.6")).mode & 0o111, 0o111);
+  assert.equal(statSync(join(dest, "large.bin")).size, 3_000_000);
+}
+
+// The two @vercel/fun downloads, through its own code, with the network replaced by a local archive.
+const installers = {
+  installNode: (dest) =>
+    fun("./dist/src/install-node.js").installNode(dest, "v22.0.0", "linux", "x64"),
+  installPython: (dest) =>
+    fun("./dist/src/install-python.js").installPython(dest, "3.6.8", "linux", "x64"),
+};
+async function installFrom(archive, install) {
+  const dest = join(mkdtempSync(join(root, "dest-")), "a/b");
+  mkdirSync(dest, { recursive: true });
+  const original = globalThis.fetch;
+  globalThis.fetch = async () => new Response(readFileSync(archive));
+  try {
+    await install(dest);
+  } finally {
+    globalThis.fetch = original;
+  }
+  return dest;
+}
+
+for (const [name, install] of Object.entries(installers)) {
+  test(`@vercel/fun ${name} extracts a runtime without node-tar and stays in its folder`, async () => {
+    assertRuntime(await installFrom(await runtimeArchive(), install));
+    for (const kind of ["symlink", "dotdot"]) {
+      const archive = await hostileArchive(kind);
+      const before = escapedFiles();
+      await installFrom(archive, install).catch(() => {});
+      assert.deepEqual(escapedFiles(), before, kind);
+    }
+  });
+}
+/** Every `escaped.txt` under the fixture root that is outside the folder it was extracted into. */
+function escapedFiles() {
+  return readdirSync(root, { recursive: true, withFileTypes: true })
+    .filter((entry) => entry.name === "escaped.txt")
+    .map((entry) => relative(root, join(entry.parentPath, entry.name)))
+    .filter((path) => !/^dest-[^/\\]+[\\/]a[\\/]b[\\/]/.test(path));
+}
+
+test("node-pre-gyp's tar extracts a file with its options and stays in its folder", async () => {
+  // @mapbox/node-pre-gyp/lib/testpackage.js call.
+  const dest = join(mkdtempSync(join(root, "dest-")), "a/b");
+  mkdirSync(dest, { recursive: true });
+  const seen = [];
+  await tar.extract({
+    file: await runtimeArchive(),
+    cwd: dest,
+    strip: 1,
+    onentry: (entry) => void seen.push(entry.path),
+  });
+  assertRuntime(dest);
+  assert.equal(seen.length > 0, true);
+  for (const kind of ["symlink", "dotdot"]) {
+    const target = join(mkdtempSync(join(root, "dest-")), "a/b");
+    mkdirSync(target, { recursive: true });
+    await tar.extract({ file: await hostileArchive(kind), cwd: target, strip: 1 }).catch(() => {});
+    assert.deepEqual(escapedFiles(), [], kind);
+  }
+});
+
+test("NFT still finds a prebuilt native module through node-pre-gyp", async () => {
+  // What @vercel/nft uses node-pre-gyp for: locating the binary. It never downloads or unpacks one.
+  const addon = join(root, "addon");
+  mkdirSync(join(addon, "binding"), { recursive: true });
+  writeFileSync(join(addon, "binding/addon.node"), "fixture");
+  writeFileSync(
+    join(addon, "package.json"),
+    JSON.stringify({
+      name: "addon",
+      version: "1.0.0",
+      main: "index.js",
+      binary: { module_name: "addon", module_path: "./binding/", host: "https://example.com" },
+    }),
+  );
+  writeFileSync(
+    join(addon, "index.js"),
+    `const binary = require('@mapbox/node-pre-gyp');
+const path = require('path');
+module.exports = require(binary.find(path.resolve(path.join(__dirname, './package.json'))));
+`,
+  );
+  const { fileList } = await require("@vercel/nft").nodeFileTrace([join(addon, "index.js")], {
+    base: root,
+    processCwd: root,
+  });
+  assert.equal(fileList.has(join("addon", "binding", "addon.node")), true);
+  assert.equal(
+    gyp("./lib/node-pre-gyp.js").find(join(addon, "package.json")),
+    join(addon, "binding", "addon.node"),
+  );
 });
