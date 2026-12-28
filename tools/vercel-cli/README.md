@@ -11,7 +11,7 @@ if any locked package has no integrity hash or comes from outside the npm regist
 ## Upgrading
 
 1. Change the version here and `VERCEL_CLI_VERSION` in `.github/workflows/deploy-vercel.yml` together.
-2. `cd tools/vercel-cli && npm install --package-lock-only --ignore-scripts`
+2. `cd tools/vercel-cli && npm install --package-lock-only --ignore-scripts`, then update `harden.mjs` (see "Hardening").
 3. Read the lockfile diff and `npm audit` for the new graph before merging (this directory is outside the app's `npm audit --omit=dev`
    gate).
 
@@ -36,9 +36,33 @@ handled on its own:
 | `@vercel/go`           | `@vercel/error-utils` | Has tar 7 bundled inside its own file, where neither an override nor `npm audit` reaches it.                                                              |
 | `@vercel/vc-native-*`  | `@vercel/error-utils` | The optional compiled CLI, with tar 7 inside. The Linux runner installed it but did not run it; macOS did.                                                |
 
-`@vercel/error-utils` is a small Vercel package with no dependencies that is already in this graph; here it is an inert stand-in.
-So this CLI **cannot build Go or Dockerfile/buildpack projects** (this app is Next.js only), and it always runs its JavaScript
-version, on every platform. Remove a stand-in only when the real package no longer carries tar below 8.0.2.
+`@vercel/error-utils` is a small Vercel package with no dependencies that is already in this graph; here it is a stand-in.
+A stand-in alone is not enough: when one of those builders is selected, the unmodified CLI sees the wrong version and runs
+`npm install` for the real package, outside this lock. The hardening below stops that. With no native package in this install,
+the launcher uses the JavaScript CLI, unless a parent folder's `node_modules` holds a real native package. Remove a stand-in only
+when the real package no longer carries tar below 8.0.2.
+
+### Hardening
+
+`node tools/vercel-cli/harden.mjs` edits three of the CLI's own files after `npm ci`. The deploy workflow, the CI checks job and
+`npm run build:preview-output` run it before they use the CLI. Each file must match its SHA-256 before and after the edit, so an
+upgraded or altered CLI stops the run instead of running unpatched.
+
+- **tar-fs is removed.** Vercel compiled tar-fs 1.16.3 and 1.16.5 (GHSA-vj76-c3g6-qr5v) into its scripts. They served
+  `vercel deploy --archive` and the CLI's self-upgrade; both now stop with an error, and nothing here uses them.
+- **Only `@vercel/next` and `@vercel/static` can be loaded.** Any other builder, a pinned version of an allowed one, a project's
+  own `.vercel/builders`, `VERCEL_BUILDERS_DIR` and managed builders are refused before anything is resolved. Installing a builder
+  at run time is always refused. So this CLI **cannot build Go, Dockerfile, plain Node function or other non-Next.js projects**.
+
+To upgrade the CLI, review the new files, then update the file names, edits and hashes in `harden.mjs`.
+
+### What is still inside the CLI
+
+Vercel compiles hundreds of packages into its scripts, many of them old. `bundled-packages.json` lists the 450 versions found by
+their path labels, and the tests fail when that list changes (`node tools/vercel-cli/inventory.mjs --write` updates it). On
+2026-12-27, 30 of them matched published advisories, for example in cross-spawn, undici, js-yaml and minimatch. These are version
+matches; whether each flaw applies here has not been checked. Newer Vercel releases are no cleaner. So **do not describe this CLI
+as free of known vulnerabilities**: what holds is that no known-vulnerable tar or tar-fs was found in it.
 
 **An upgrade can hide this instead of fixing it.** From 68.x the CLI normally runs the compiled binary, and in 69.10.0 that binary
 still has tar 7 inside. `npm audit` and Dependabot see packages, not code compiled into another file, so their alerts can close
@@ -48,20 +72,22 @@ while the old code still runs. The compatibility tests therefore search the inst
 
 Offline tests exercise NFT asset/dynamic-require/shared-library glob patterns (including hidden files, ignored `node_modules`,
 and directory exclusion), an actual NFT trace, finding a prebuilt native module, and Python workspace member/exclude matching.
-They also check that the only tar installed is 8.0.2 or later with no older copy bundled anywhere, that the stand-ins are in
-place, and that the remaining extraction paths unpack a runtime archive and refuse to write outside their folder. Run them after
-installing the CLI:
+They also check that the only tar installed is 8.0.2 or later with no older copy found in any script or large binary, that the
+stand-ins and the hardening are in place, that the recorded bundled packages have not changed, that the remaining extraction paths
+unpack a runtime archive and refuse to write outside their folder, and that the real `vercel build` refuses unsupported builders
+without installing anything. Run them after installing the CLI:
 
 ```sh
+node tools/vercel-cli/harden.mjs
 node --test tools/vercel-cli/compatibility.test.mjs
 ```
 
-`npm audit` in this directory reports no vulnerabilities as of 2026-12-27. Offline tests do not prove a live Vercel build or
+`npm audit` in this directory reports no vulnerabilities as of 2026-12-27; it sees only the lock. Offline tests do not prove a live Vercel build or
 deploy.
 After any change here, prove the lock with `npm ci --ignore-scripts`, `vercel --version`, `vercel build --help`, and
 `vercel deploy --help`. Offline command checks do not replace a build or deploy acceptance check.
 
 The lock must install with the npm shipped with the supported Node in `.nvmrc`. Generate from a clean directory with
 npm 11 so optional packages for other platforms remain locked; verify installation on the runner’s npm as well.
-The `checks` job in `ci.yml` runs the locked `npm ci`, `vercel --version`, and these offline compatibility tests
+The `checks` job in `ci.yml` runs the locked `npm ci`, `harden.mjs`, `vercel --version`, and these offline compatibility tests
 on pull requests into `develop` and protected pushes to `develop` or `main`.

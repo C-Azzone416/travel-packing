@@ -2,8 +2,9 @@
 // Run after npm ci --prefix tools/vercel-cli --ignore-scripts:
 // node --test tools/vercel-cli/compatibility.test.mjs
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
+import { execFile, spawnSync } from "node:child_process";
 import {
+  existsSync,
   mkdtempSync,
   mkdirSync,
   readFileSync,
@@ -17,8 +18,9 @@ import {
 import { tmpdir } from "node:os";
 import { dirname, join, relative, sep } from "node:path";
 import { createRequire } from "node:module";
-import { after, test } from "node:test";
-import { fileURLToPath } from "node:url";
+import { after, describe, test } from "node:test";
+import { EDITS, harden } from "./harden.mjs";
+import { bundledPackages, installedFiles, inventoryFile, modules } from "./inventory.mjs";
 import { match } from "minimatch";
 
 const require = createRequire(import.meta.url);
@@ -158,7 +160,6 @@ module.exports = name => fs.readFileSync(path.join(__dirname, 'assets', name + '
 });
 
 // ---- tar: no copy older than 8.0.2, and every extraction path that is left works --------------------------------------
-const modules = fileURLToPath(new URL("./node_modules", import.meta.url));
 const gyp = createRequire(
   new URL("./node_modules/@mapbox/node-pre-gyp/package.json", import.meta.url),
 );
@@ -175,11 +176,6 @@ const NATIVE = [
   "win32-arm64",
   "win32-x64",
 ].map((target) => `@vercel/vc-native-${target}`);
-
-const installedFiles = () =>
-  readdirSync(modules, { recursive: true, withFileTypes: true })
-    .filter((entry) => entry.isFile())
-    .map((entry) => join(entry.parentPath, entry.name));
 
 test("the only node-tar installed is a fixed 8.x: no old package, no copy bundled in a script or a binary", () => {
   const files = installedFiles();
@@ -353,4 +349,134 @@ module.exports = require(binary.find(path.resolve(path.join(__dirname, './packag
     gyp("./lib/node-pre-gyp.js").find(join(addon, "package.json")),
     join(addon, "binding", "addon.node"),
   );
+});
+
+// ---- harden.mjs: what is compiled into the CLI, and what it may load ----------------------------------------------------
+test("the CLI is hardened, and a file that is not the reviewed one is refused", () => {
+  for (const entry of EDITS) {
+    const text = readFileSync(join(modules, "vercel/dist/chunks", entry.file), "utf8");
+    assert.equal(harden(entry, text), text, entry.file);
+    assert.throws(() => harden(entry, `${text} `), /unexpected SHA-256/);
+  }
+});
+
+test("the packages compiled into the CLI are the recorded ones, and tar-stream is the only archive reader for tar", () => {
+  const bundled = bundledPackages();
+  assert.deepEqual(bundled, JSON.parse(readFileSync(inventoryFile, "utf8")));
+  assert.deepEqual(
+    Object.keys(bundled).filter((id) => /^(?:tar|tar-fs|tar-stream|modern-tar|node-tar)@/.test(id)),
+    ["tar-stream@1.6.2"],
+  );
+  // The library itself, whatever its label says.
+  const marker = /tar-fs@|mkdirfix\(/;
+  const cliScripts = installedFiles().filter((file) => /\.[cm]?js$/.test(file));
+  assert.deepEqual(
+    cliScripts.filter((file) => marker.test(readFileSync(file, "latin1"))),
+    [],
+  );
+});
+
+/** Runs the real `vercel build` on a small project, offline, with every package manager replaced by one that records its use. */
+async function realBuild(files, { framework = null, env = {} } = {}) {
+  const project = mkdtempSync(join(root, "project-"));
+  const all = {
+    ...files,
+    ".vercel/project.json": JSON.stringify({
+      projectId: "prj_ci",
+      orgId: "team_ci",
+      settings: { framework },
+    }),
+    ".vercel/.env.preview.local": 'VERCEL_ENV="preview"\n',
+  };
+  for (const [name, text] of Object.entries(all)) {
+    mkdirSync(dirname(join(project, name)), { recursive: true });
+    writeFileSync(join(project, name), text);
+  }
+  const bin = mkdtempSync(join(root, "bin-"));
+  const log = join(bin, "used.log");
+  for (const name of ["npm", "npx", "yarn", "pnpm", "bun"])
+    writeFileSync(join(bin, name), `#!/bin/sh\necho "${name} $*" >> "${log}"\nexit 1\n`, {
+      mode: 0o755,
+    });
+  const run = await new Promise((done) =>
+    execFile(
+      process.execPath,
+      [cli.resolve("vercel/dist/vc.js"), "build", "--yes"],
+      {
+        cwd: project,
+        timeout: 60_000,
+        env: { PATH: `${bin}:${process.env.PATH}`, HOME: bin, CI: "1", ...env },
+      },
+      (error, stdout, stderr) => done({ status: error ? (error.code ?? 1) : 0, stdout, stderr }),
+    ),
+  );
+  return {
+    status: run.status,
+    output: run.stdout + run.stderr,
+    installs: existsSync(log) ? readFileSync(log, "utf8") : "",
+    builders: existsSync(join(project, ".vercel/builders/package.json")),
+  };
+}
+const GO = { "go.mod": "module x\n\ngo 1.22\n", "api/index.go": "package handler\n" };
+const uses = (src, use) => ({ "vercel.json": JSON.stringify({ builds: [{ src, use }] }) });
+const denied = {
+  "a detected Go function": [GO, {}, "@vercel/go"],
+  "a configured Go build": [{ ...GO, ...uses("api/index.go", "@vercel/go") }, {}, "@vercel/go"],
+  "a Dockerfile build": [
+    { Dockerfile: "FROM scratch\n", ...uses("Dockerfile", "@vercel/container") },
+    {},
+    "@vercel/container",
+  ],
+  "a container project setting": [
+    { Dockerfile: "FROM scratch\n" },
+    { framework: "container" },
+    "@vercel/container",
+  ],
+  "another version of an allowed builder": [
+    { "package.json": "{}", ...uses("package.json", "@vercel/next@1.0.0") },
+    {},
+    "@vercel/next@1.0.0",
+  ],
+  "a community function runtime": [
+    {
+      "api/x.php": "<?php",
+      "vercel.json": JSON.stringify({
+        functions: { "api/x.php": { runtime: "vercel-php@0.7.3" } },
+      }),
+    },
+    {},
+    "vercel-php@0.7.3",
+  ],
+};
+describe("the real `vercel build`", { concurrency: 4 }, () => {
+  for (const [name, [files, options, builder]] of Object.entries(denied)) {
+    test(`refuses ${name} and installs nothing`, async () => {
+      const result = await realBuild(files, options);
+      assert.notEqual(result.status, 0);
+      assert.match(result.output, new RegExp(`Builder not allowed[^\\n]*: ${builder}`));
+      assert.equal(result.installs, "");
+      assert.equal(result.builders, false);
+    });
+  }
+
+  const page = { "index.html": "<p>ok</p>" };
+  const outside = {
+    "a project's own .vercel/builders": [{ ...page, ".vercel/builders/x.json": "{}" }, {}],
+    VERCEL_BUILDERS_DIR: [page, { env: { VERCEL_BUILDERS_DIR: join(root, "elsewhere") } }],
+    "managed builders": [page, { env: { VERCEL_CLI_MANAGED_BUILDERS: "1" } }],
+  };
+  for (const [name, [files, options]] of Object.entries(outside)) {
+    test(`refuses builders from outside the lock: ${name}`, async () => {
+      const result = await realBuild(files, options);
+      assert.notEqual(result.status, 0);
+      assert.match(result.output, /Builders outside the locked Vercel CLI are not allowed/);
+      assert.equal(result.installs, "");
+    });
+  }
+
+  test("still builds an allowed project", async () => {
+    const result = await realBuild(page);
+    assert.equal(result.status, 0, result.output);
+    assert.equal(result.installs, "");
+  });
 });

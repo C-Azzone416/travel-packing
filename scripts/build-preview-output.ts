@@ -19,6 +19,9 @@ if (!existsSync(LOCKED_VERCEL)) {
   });
   if (install.status !== 0) process.exit(install.status ?? 1);
 }
+// The same hash-checked edits the deploy makes; it changes nothing when they are already there.
+const harden = spawnSync(process.execPath, ["tools/vercel-cli/harden.mjs"], { stdio: "inherit" });
+if (harden.status !== 0) process.exit(harden.status ?? 1);
 
 rmSync(".vercel/output", { recursive: true, force: true });
 mkdirSync(".vercel", { recursive: true });
