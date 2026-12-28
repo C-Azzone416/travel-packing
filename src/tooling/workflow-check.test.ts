@@ -5,6 +5,7 @@ import { describe, expect, it } from "vitest";
 import {
   ALIAS_HEAD_STEP,
   checkCiWorkflow,
+  workflowDirProblems,
   checkDeployWorkflow,
   checkVercelConfig,
   checkVercelCliLock,
@@ -28,6 +29,16 @@ function mutate(from: string | RegExp, to: string): string {
   return mutated;
 }
 
+/** Adds an environment to the `gate` job only, anchored on `  gate:` so a job above it cannot be retargeted. */
+function withGateEnvironment(text: string): string {
+  const mutated = text.replace(
+    /(^ {2}gate:\n(?:(?! {2}\S).*\n)*? {4}runs-on: [^\n]+\n)/m,
+    "$1    environment: production\n",
+  );
+  expect(mutated).not.toBe(text);
+  return mutated;
+}
+
 describe("the real workflows", () => {
   it.each(readdirSync(DIR).filter((name) => /\.ya?ml$/.test(name)))(
     "%s pins every action to a full commit SHA",
@@ -35,6 +46,18 @@ describe("the real workflows", () => {
       expect(unpinnedActions(readFileSync(join(DIR, file), "utf8"))).toEqual([]);
     },
   );
+
+  it("the workflow directory holds only the two checked files (#455)", () => {
+    expect(workflowDirProblems(readdirSync(DIR).filter((name) => name !== ".DS_Store"))).toEqual(
+      [],
+    );
+    expect(workflowDirProblems(["ci.yml", "deploy-vercel.yml", "prod-smoke.yml"])).toEqual([
+      expect.stringContaining("prod-smoke.yml: not an allowed workflow file"),
+    ]);
+    expect(workflowDirProblems(["ci.yml"])).toEqual([
+      ".github/workflows/deploy-vercel.yml is missing",
+    ]);
+  });
 
   it("deploy-vercel.yml keeps its safety contract", () => {
     expect(checkDeployWorkflow(deploy)).toEqual([]);
@@ -48,6 +71,20 @@ describe("the real workflows", () => {
     ).toMatch(/empty string/);
   });
 });
+describe("withGateEnvironment fixture", () => {
+  it("still targets gate when another job is inserted above it", () => {
+    const deploy = readFileSync(join(DIR, "deploy-vercel.yml"), "utf8");
+    const withJob = deploy.replace(
+      /^ {2}gate:\n/m,
+      "  lint:\n    runs-on: ubuntu-24.04\n    steps: []\n  gate:\n",
+    );
+    expect(withJob).not.toBe(deploy);
+    const mutated = withGateEnvironment(withJob);
+    expect(mutated).toMatch(/^ {2}gate:\n(?:.*\n)*? {4}environment: production\n/m);
+    expect(mutated).not.toMatch(/^ {2}lint:\n(?:(?! {2}\S).*\n)*? {4}environment:/m);
+  });
+});
+
 describe("unpinnedActions", () => {
   it.each([
     ["a tag", "      - uses: actions/checkout@v4"],
@@ -101,12 +138,81 @@ describe("checkDeployWorkflow: each rule fails when its line is broken", () => {
       /must not grant the repository token package access/,
     ],
     [
-      "a root install loses its package token",
+      "the retired package secret returns on an install",
       mutate(
-        /      - name: Install\n        env:\n          NODE_AUTH_TOKEN: \$\{\{ secrets\.FRAMEBRIAR_PACKAGES_TOKEN \}\}\n        run: npm ci --ignore-scripts/,
-        "      - name: Install\n        run: npm ci --ignore-scripts",
+        "        run: node scripts/public-install.mjs",
+        "        env:\n          NODE_AUTH_TOKEN: ${{ secrets.FRAMEBRIAR_PACKAGES_TOKEN }}\n        run: node scripts/public-install.mjs",
       ),
-      /deploy job must give the Framebriar secret/,
+      /must not reference any package credential/,
+    ],
+    [
+      "the new package secret appears in the deploy workflow",
+      mutate(
+        "      - name: Build\n        run:",
+        "      - name: Build\n        env:\n          X: ${{ secrets.REVIEWED_PACKAGE_READ }}\n        run:",
+      ),
+      /must not reference any package credential/,
+    ],
+    [
+      "an npm cache is restored for the deploy",
+      mutate(
+        /(    environment: \$\{\{ needs\.gate\.outputs\.target \}\}[\s\S]*?)package-manager-cache: false\n/,
+        "$1cache: npm\n",
+      ),
+      /must not restore or save an npm cache/,
+    ],
+    [
+      "a plain root npm ci comes back",
+      mutate(
+        "        run: node scripts/public-install.mjs",
+        "        run: npm ci --ignore-scripts",
+      ),
+      /only through scripts\/public-install\.mjs/,
+    ],
+    [
+      "the anonymous install is limited to Production again",
+      mutate(
+        "        run: node scripts/public-install.mjs",
+        "        if: env.TARGET == 'production'\n        run: node scripts/public-install.mjs",
+      ),
+      /anonymous public install step must be exactly as reviewed/,
+    ],
+    [
+      "the release gate runs on whatever Node the runner image has",
+      mutate(
+        /      # The gate runs TypeScript[^\n]*\n      - uses: actions\/setup-node@[^\n]*\n(?: {8,}[^\n]*\n)+\n/,
+        "",
+      ),
+      /release gate runs TypeScript on the Node pinned in \.nvmrc/,
+    ],
+    [
+      "the anonymous install is removed",
+      mutate(/      - name: Install without package credential\n.*\n\n/, ""),
+      /anonymous public install step must be exactly as reviewed/,
+    ],
+    [
+      "the Preview refusal comes back",
+      mutate(
+        "      - name: Install without package credential\n        run: node scripts/public-install.mjs\n",
+        "      - name: Install without package credential\n        run: node scripts/public-install.mjs\n\n      - name: Preview needs the private SDK (fail closed)\n        if: env.TARGET == 'preview'\n        run: exit 1\n",
+      ),
+      /Preview must not refuse/,
+    ],
+    [
+      "Preview installs with a credentialed npm ci instead",
+      mutate(
+        "        run: node scripts/public-install.mjs",
+        "        env:\n          NODE_AUTH_TOKEN: ${{ secrets.VERCEL_TOKEN }}\n        run: node scripts/public-install.mjs",
+      ),
+      /must not reference any package credential/,
+    ],
+    [
+      "dependency scripts run before the anonymous install",
+      mutate(
+        "      - name: Install without package credential\n",
+        "      - name: Run install scripts without package credential\n        run: npm rebuild esbuild unrs-resolver && node scripts/install-hooks.mjs\n\n      - name: Install without package credential\n",
+      ),
+      /must run before any dependency script/,
     ],
     [
       "vercel build receives the package token",
@@ -130,12 +236,12 @@ describe("checkDeployWorkflow: each rule fails when its line is broken", () => {
       /exact Vercel Preview artifact must prove feedback UI and SDK are present/,
     ],
     [
-      "the Production exclusion check scanning only the output",
+      "the Production check scanning only the output, which holds no server code",
       mutate(
-        "run: npm run check:no-feedback-in-build -- .vercel/output .next",
-        "run: npm run check:no-feedback-in-build -- .vercel/output",
+        "run: npm run check:production-feedback-in-build -- .vercel/output .next",
+        "run: npm run check:production-feedback-in-build -- .vercel/output",
       ),
-      /exact Vercel Production artifact must prove feedback UI and SDK are absent/,
+      /exact Vercel Production artifact must prove feedback UI and SDK are present/,
     ],
     [
       "the exact Preview artifact check is removed",
@@ -146,12 +252,38 @@ describe("checkDeployWorkflow: each rule fails when its line is broken", () => {
       /exact Vercel Preview artifact must prove feedback UI and SDK are present/,
     ],
     [
-      "the Production feedback exclusion check runs on Preview",
+      "the Production positive feedback check runs on Preview",
       mutate(
-        "      - name: Production contains no feedback UI or browser SDK\n        if: env.TARGET == 'production'",
-        "      - name: Production contains no feedback UI or browser SDK\n        if: env.TARGET == 'preview'",
+        "        if: env.TARGET == 'production'\n        run: npm run check:production-feedback-in-build",
+        "        if: env.TARGET == 'preview'\n        run: npm run check:production-feedback-in-build",
       ),
-      /exact Vercel Production artifact must prove feedback UI and SDK are absent/,
+      /Production artifact must prove feedback UI and SDK are present/,
+    ],
+    [
+      "the Production positive feedback check is replaced by the negative one",
+      mutate(
+        "run: npm run check:production-feedback-in-build -- .vercel/output .next",
+        "run: npm run check:no-feedback-in-build -- .vercel/output .next",
+      ),
+      /Production artifact must prove feedback UI and SDK are present/,
+    ],
+    [
+      "the Production client bundle scan is removed",
+      mutate(
+        /      - name: Production client bundle holds no secret or server-only code\n(?: {8}.*\n)+/,
+        "",
+      ),
+      /Production client bundle must be scanned/,
+    ],
+    [
+      "a production build that does not switch feedback on",
+      mutate("FEEDBACK_PRODUCTION_BUILD=1 FEEDBACK_SCREENSHOTS=0", "FEEDBACK_SCREENSHOTS=0"),
+      /production build must set FEEDBACK_PRODUCTION_BUILD=1/,
+    ],
+    [
+      "the Preview build also switches Production feedback on",
+      mutate("; else vercel build; fi", "; else FEEDBACK_PRODUCTION_BUILD=1 vercel build; fi"),
+      /only the production build line may set FEEDBACK_PRODUCTION_BUILD/,
     ],
     [
       "the Production capture exclusion check is weakened",
@@ -203,6 +335,14 @@ describe("checkDeployWorkflow: each rule fails when its line is broken", () => {
       /require-ci/,
     ],
     ["a pull request trigger", mutate("on:\n", "on:\n  pull_request:\n"), /pull request/],
+    [
+      "the production gate accepting any event",
+      mutate(
+        'scripts/require-ci.ts "$GITHUB_SHA"',
+        'scripts/require-ci.ts --any-event "$GITHUB_SHA"',
+      ),
+      /only a push run on main counts/,
+    ],
     ["inherited secrets", `${deploy}\n    secrets: inherit\n`, /inherited/],
     [
       "a production build that does not force screenshots off",
@@ -219,10 +359,7 @@ describe("checkDeployWorkflow: each rule fails when its line is broken", () => {
     ],
     [
       "the gate has an environment",
-      mutate(
-        "    runs-on: ubuntu-24.04\n",
-        "    environment: production\n    runs-on: ubuntu-24.04\n",
-      ),
+      withGateEnvironment(deploy),
       /gate job must not use a GitHub environment/,
     ],
     [
@@ -288,21 +425,27 @@ describe("checkDeployWorkflow: each rule fails when its line is broken", () => {
       ),
       /NEON_AUTH_COOKIE_SECRET must be injected from secrets|secrets\.\* only/,
     ],
-    [
-      "the Framebriar key ring read from a variable",
-      mutate(
-        "FRAMEBRIAR_CREDENTIAL_KEYS: ${{ secrets.FRAMEBRIAR_CREDENTIAL_KEYS }}",
-        "FRAMEBRIAR_CREDENTIAL_KEYS: ${{ vars.FRAMEBRIAR_CREDENTIAL_KEYS }}",
-      ),
-      /FRAMEBRIAR_CREDENTIAL_KEYS must be passed to the injection step from secrets|secrets\.\* only/,
-    ],
+    ...(
+      [
+        ["read from a variable", "${{ vars.FRAMEBRIAR_CREDENTIAL_KEYS }}"],
+        ["handed to every target", "${{ secrets.FRAMEBRIAR_CREDENTIAL_KEYS }}"],
+        [
+          "handed to production",
+          "${{ needs.gate.outputs.target == 'production' && secrets.FRAMEBRIAR_CREDENTIAL_KEYS || '' }}",
+        ],
+      ] as const
+    ).map(
+      ([what, value]) =>
+        [
+          `the Framebriar key ring ${what}`,
+          mutate(/FRAMEBRIAR_CREDENTIAL_KEYS: .*/, `FRAMEBRIAR_CREDENTIAL_KEYS: ${value}`),
+          /FRAMEBRIAR_CREDENTIAL_KEYS must be passed to the injection step for preview only/,
+        ] as [string, string, RegExp],
+    ),
     [
       "the Framebriar key ring dropped from the injection step",
-      mutate(
-        "          FRAMEBRIAR_CREDENTIAL_KEYS: ${{ secrets.FRAMEBRIAR_CREDENTIAL_KEYS }}\n",
-        "",
-      ),
-      /FRAMEBRIAR_CREDENTIAL_KEYS must be passed to the injection step from secrets/,
+      mutate(/ +FRAMEBRIAR_CREDENTIAL_KEYS: .*\n/, ""),
+      /FRAMEBRIAR_CREDENTIAL_KEYS must be passed to the injection step for preview only/,
     ],
     [
       "the Framebriar key ring read by another step",
@@ -406,46 +549,80 @@ describe("checkDeployWorkflow: each rule fails when its line is broken", () => {
       ),
       /alias smoke test step must be exactly as reviewed/,
     ],
-    // ---- Production smoke target (#207) ----
+    // ---- Production is staged and verified, never promoted ----
     [
-      "the Production alias proof removed",
-      mutate(
-        /      - name: Prove the Production alias belongs to this deployment[\s\S]*?\n\n(?=      - name: Production alias smoke test)/,
-        "",
-      ),
-      /exactly five steps|Production alias is proven by one step/,
+      "the live record removed",
+      mutate(/ {6}- name: Record the live Production deployment[\s\S]*?record\n\n/, ""),
+      /live deployment record step must be exactly as reviewed/,
     ],
     [
-      "the Production alias smoke test that may fail without stopping the run",
-      mutate(
-        'smoke-test.ts "https://${PRODUCTION_ALIAS}"',
-        'smoke-test.ts "https://${PRODUCTION_ALIAS}" || true',
-      ),
-      /Production alias smoke test step must be exactly as reviewed/,
+      "the live record allowed to fail",
+      mutate("staged-production.ts record", "staged-production.ts record || true"),
+      /live deployment record step must be exactly as reviewed/,
     ],
     [
-      "the Production alias smoke test given the bypass secret",
-      mutate(
-        "          ACCOUNT_CLOSURE_MODE: ${{ steps.deploy_env.outputs.account_closure }}\n        run:",
-        "          ACCOUNT_CLOSURE_MODE: ${{ steps.deploy_env.outputs.account_closure }}\n          VERCEL_AUTOMATION_BYPASS_SECRET: ${{ secrets.VERCEL_AUTOMATION_BYPASS_SECRET }}\n        run:",
-      ),
-      /Production alias smoke test step must be exactly as reviewed/,
+      "the live record moved after the migration",
+      (() => {
+        const step = / {6}- name: Record the live Production deployment[\s\S]*?record\n\n/;
+        return mutate(step, "").replace(
+          "      - name: Smoke test\n",
+          `${step.exec(deploy)?.[0]}      - name: Smoke test\n`,
+        );
+      })(),
+      /the order must be: live record, migration/,
     ],
     [
-      "the Production alias proof that ignores the deployment",
-      mutate(
-        'verify-production-alias.ts "$DEPLOY_URL" "$PRODUCTION_ALIAS"',
-        'verify-production-alias.ts "$PRODUCTION_ALIAS" "$PRODUCTION_ALIAS"',
-      ),
-      /Production alias proof step must be exactly as reviewed/,
+      "a deploy that runs after a failed live record",
+      mutate("        id: deploy\n", "        id: deploy\n        if: always()\n"),
+      /deploy step must be exactly as reviewed|no step may run after a failure/,
     ],
     [
-      "the Production alias proof with a different condition",
-      mutate(
-        "- name: Prove the Production alias belongs to this deployment\n        if: env.TARGET == 'production'",
-        "- name: Prove the Production alias belongs to this deployment\n        if: env.TARGET != 'preview'",
-      ),
-      /Production alias proof step must be exactly as reviewed/,
+      "a production deploy without --skip-domain",
+      mutate("--prod --skip-domain", "--prod"),
+      /must be staged with --skip-domain/,
+    ],
+    [
+      "the verification without its recorded-id guard",
+      mutate(" && steps.live.outputs.id != ''", ""),
+      /staged verification step must be exactly as reviewed/,
+    ],
+    [
+      "the verification that no longer runs after a failed deploy",
+      mutate("if: always() && env.TARGET", "if: env.TARGET"),
+      /staged verification step must be exactly as reviewed/,
+    ],
+    [
+      "the verification told the job succeeded",
+      mutate("JOB_STATUS: ${{ job.status }}", "JOB_STATUS: success"),
+      /staged verification step must be exactly as reviewed/,
+    ],
+    [
+      "the verification removed",
+      mutate(/ {6}- name: Verify the staged Production deployment[\s\S]*?verify\n\n/, ""),
+      /staged verification step must be exactly as reviewed/,
+    ],
+    ...[
+      'vercel promote "$DEPLOY_URL"',
+      "vercel rollback",
+      'vercel alias set "$DEPLOY_URL" "$PRODUCTION_ALIAS"',
+      "curl -X POST https://api.vercel.com/v10/projects/p/promote/d",
+    ].map(
+      (command) =>
+        [
+          `a step running ${command}`,
+          `${deploy.trimEnd()}\n      - name: Move live\n        run: ${command}\n`,
+          /never promotes, rolls back or calls the Vercel API inline/,
+        ] as [string, string, RegExp],
+    ),
+    [
+      "another Production alias",
+      mutate("PRODUCTION_ALIAS: packed-smart.vercel.app", "PRODUCTION_ALIAS: other.vercel.app"),
+      /PRODUCTION_ALIAS must be packed-smart\.vercel\.app/,
+    ],
+    [
+      "a production deploy that does not label the commit",
+      mutate('--skip-domain --meta releaseSha="$GITHUB_SHA"', "--skip-domain"),
+      /label the deployment with the release commit/,
     ],
     [
       "the deployment-URL smoke test running for Production (a protected generated address)",
@@ -454,21 +631,6 @@ describe("checkDeployWorkflow: each rule fails when its line is broken", () => {
         "      - name: Smoke test",
       ),
       /deployment smoke test step must be exactly as reviewed/,
-    ],
-    [
-      "the Production smoke target pointing at the generated address",
-      mutate('smoke-test.ts "https://${PRODUCTION_ALIAS}"', 'smoke-test.ts "$DEPLOY_URL"'),
-      /Production alias smoke test step must be exactly as reviewed|Production alias is proven by one step/,
-    ],
-    [
-      "another Production alias",
-      mutate("PRODUCTION_ALIAS: packed-smart.vercel.app", "PRODUCTION_ALIAS: other.vercel.app"),
-      /PRODUCTION_ALIAS must be packed-smart\.vercel\.app/,
-    ],
-    [
-      "a production deploy that does not label the commit",
-      mutate('--prod --meta releaseSha="$GITHUB_SHA"', "--prod"),
-      /label the deployment with the release commit/,
     ],
     [
       "a second step that moves the alias",
@@ -584,9 +746,9 @@ describe("checkDeployWorkflow: each rule fails when its line is broken", () => {
       /PREVIEW_ALIAS must be travel-packing-preview.vercel.app/,
     ],
     [
-      "a sixth Vercel token use",
+      "a seventh Vercel token use",
       `${deploy.trimEnd()}\n        X: \${{ secrets.VERCEL_TOKEN }}\n`,
-      /exactly five steps/,
+      /exactly six steps/,
     ],
     [
       "a preview deploy that leaves its target to Vercel",
@@ -637,7 +799,7 @@ describe("checkDeployWorkflow: each rule fails when its line is broken", () => {
       `${deploy.trimEnd()}\n        X: \${{ secrets.DATABASE_URL }}\n`,
       /secrets\.DATABASE_URL must be read only by the secret injection step/,
     ],
-    ["a sixth Vercel token use", `${deploy}\n# ${"secrets"}.VERCEL_TOKEN\n`, /exactly five steps/],
+    ["a seventh Vercel token use", `${deploy}\n# ${"secrets"}.VERCEL_TOKEN\n`, /exactly six steps/],
     ["the pooled URL", `${deploy}\n          DATABASE_URL: x\n`, /never the pooled/],
     [
       "no direct URL secret",
@@ -778,6 +940,23 @@ describe("checkCiWorkflow", () => {
     expect(changed).not.toBe(body);
     return ci.replace(body, changed);
   };
+  /** A mutant that deletes one check from ONE build's section (its step to the next build's step) of the real ci.yml. */
+  const inSection = (build: string, check: string): [string, string, RegExp] => {
+    const job = jobText("build");
+    const start = job.search(new RegExp(`^ +run: npm run ${build}\\s*$`, "m"));
+    expect(start).toBeGreaterThan(0);
+    const lineEnd = job.indexOf("\n", start) + 1;
+    const next = job.slice(lineEnd).search(/^ +run: npm run build[\w:-]*\s*$/m);
+    const end = next < 0 ? job.length : lineEnd + next;
+    const section = job.slice(start, end);
+    const changed = section.replace(new RegExp(`run: npm run ${check}\\n`), "run: true\n");
+    expect(changed).not.toBe(section);
+    return [
+      `${check} deleted from the ${build} section only`,
+      ci.replace(job, job.slice(0, start) + changed + job.slice(end)),
+      new RegExp(`the "${build}" build section must run ${check}`),
+    ];
+  };
   const jobText = (name: string) => {
     const start = ci.search(new RegExp(`^  ${name}:\\s*$`, "m"));
     expect(start).toBeGreaterThan(0);
@@ -801,22 +980,94 @@ describe("checkCiWorkflow", () => {
       /must not grant the repository token package access/,
     ],
     [
-      "an install token exposed to fork pull requests",
+      "a same-repo PR exception in an install job",
+      inJob(
+        "mode",
+        /^    if: .+$/m,
+        "    if: github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository",
+      ),
+      /mode job must run only on develop pull requests/,
+    ],
+    [
+      "an empty install credential binding returns",
       inJob(
         "unit",
-        "NODE_AUTH_TOKEN: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && secrets.FRAMEBRIAR_PACKAGES_TOKEN || '' }}",
-        "NODE_AUTH_TOKEN: ${{ secrets.FRAMEBRIAR_PACKAGES_TOKEN }}",
+        "      - name: Install\n        run:",
+        "      - name: Install\n        env:\n          NODE_AUTH_TOKEN: ''\n        run:",
       ),
-      /unit's fetch-only root install must receive the package token only/,
+      /unit's root install must be exactly the reviewed anonymous npm ci step/,
+    ],
+    [
+      "a privileged PR trigger",
+      mutateCi("on:\n", "on:\n  pull_request_target:\n"),
+      /must not use privileged/,
+    ],
+    [
+      "a privileged workflow handoff",
+      mutateCi("on:\n", "on:\n  workflow_run:\n"),
+      /must not use privileged/,
+    ],
+    [
+      "the scan gets blanket token permissions",
+      inJob("scan", "    permissions:", "    permissions: read-all"),
+      /blanket repository token permissions/,
+    ],
+    [
+      "a package reference in public scans",
+      inJob("scan", "GITHUB_TOKEN: ", "NODE_AUTH_TOKEN: "),
+      /scan must run without private installs/,
+    ],
+    [
+      "a public cache restored in the summary",
+      inJob("ci", "    steps:", "    steps:\n      - uses: actions/cache@v4"),
+      /ci must run without private installs/,
+    ],
+    [
+      "the summary passing a pull request into any base",
+      inJob("ci", /^ *pull_request\) \[.*$/m, "            pull_request) ;;"),
+      /only a push or a pull request into develop/,
+    ],
+    [
+      "private packages saved in an npm cache",
+      inJob("build", "package-manager-cache: false", "cache: npm"),
+      /must disable the npm cache/,
     ],
     [
       "dependency scripts receive the package token",
       inJob(
         "unit",
         "      - name: Run install scripts without package credential\n        run:",
-        "      - name: Run install scripts without package credential\n        env:\n          NODE_AUTH_TOKEN: ${{ secrets.FRAMEBRIAR_PACKAGES_TOKEN }}\n        run:",
+        "      - name: Run install scripts without package credential\n        env:\n          NODE_AUTH_TOKEN: ${{ secrets.REVIEWED_PACKAGE_READ }}\n        run:",
       ),
-      /unit's dependency lifecycle scripts must run once without package credentials/,
+      /unit's dependency lifecycle scripts must run once without package credentials|must not reference any package credential/,
+    ],
+    [
+      "an install job that no longer requires a protected ref",
+      inJob("checks", " && github.ref_protected", ""),
+      /checks job must run only on develop pull requests/,
+    ],
+    [
+      "the retired repository secret returns on a root install",
+      inJob(
+        "mode",
+        "      - name: Install\n        run:",
+        "      - name: Install\n        env:\n          NODE_AUTH_TOKEN: ${{ secrets.FRAMEBRIAR_PACKAGES_TOKEN }}\n        run:",
+      ),
+      /retired repository package secret|must not reference any package credential/,
+    ],
+    [
+      "the package token returns on a root install",
+      inJob(
+        "unit",
+        "      - name: Install\n        run:",
+        "      - name: Install\n        env:\n          NODE_AUTH_TOKEN: ${{ secrets.REVIEWED_PACKAGE_READ }}\n        run:",
+      ),
+      /must not reference any package credential|exactly the reviewed anonymous npm ci step/,
+    ],
+    [
+      "an environment on the PR-reachable scan",
+      inJob("scan", "    permissions:", "    environment: reviewed-package-ci\n    permissions:"),
+      /scan must run without private installs, cache or environment access/,
     ],
     [
       "an explicit permission block adds package read",
@@ -878,22 +1129,22 @@ describe("checkCiWorkflow", () => {
     ],
     [
       "checks waiting for the mode",
-      inJob("checks", "  checks:\n", "  checks:\n    needs: mode\n"),
-      /checks job must run in every mode/,
+      inJob("checks", "    needs: scan", "    needs: mode"),
+      /checks job must wait for the scan job only/,
     ],
     [
-      "checks skipped outside full mode",
-      inJob("checks", "  checks:\n", "  checks:\n    if: needs.mode.outputs.mode == 'full'\n"),
-      /checks job must run in every mode/,
+      "public scans skipped outside full mode",
+      inJob("scan", "  scan:\n", "  scan:\n    if: needs.mode.outputs.mode == 'full'\n"),
+      /scan job must run in every mode/,
     ],
     [
       "gitleaks removed",
-      inJob("checks", /      - uses: gitleaks[^\n]*\n {8}env:\n {10}GITHUB_TOKEN[^\n]*\n\n/, ""),
-      /gitleaks\) must run inside the checks job/,
+      inJob("scan", /      - uses: gitleaks[^\n]*\n {8}env:\n {10}GITHUB_TOKEN[^\n]*\n\n/, ""),
+      /gitleaks\) must run inside the scan job/,
     ],
     [
       "a shallow checkout for gitleaks",
-      inJob("checks", /\n {8}with:\n {10}fetch-depth: 0[^\n]*/, ""),
+      inJob("scan", /\n {8}with:\n {10}fetch-depth: 0[^\n]*/, ""),
       /full history/,
     ],
     ["the audit gate removed", inJob("checks", "npm run check:audit", "true"), /dependency audit/],
@@ -914,7 +1165,7 @@ describe("checkCiWorkflow", () => {
     ],
     [
       "actionlint dropped",
-      inJob("checks", '"$RUNNER_TEMP/actionlint" -color', "true"),
+      inJob("scan", '"$RUNNER_TEMP/actionlint" -color', "true"),
       /actionlint check is missing/,
     ],
     [
@@ -924,17 +1175,17 @@ describe("checkCiWorkflow", () => {
     ],
     [
       "unit running in every mode",
-      inJob("unit", "    if: needs.mode.outputs.mode == 'full'\n", ""),
+      inJob("unit", " && needs.mode.outputs.mode == 'full'", ""),
       /unit job must run only in full mode/,
     ],
     [
       "e2e running in every mode",
-      inJob("e2e", "    if: needs.mode.outputs.mode == 'full'\n", ""),
+      inJob("e2e", " && needs.mode.outputs.mode == 'full'", ""),
       /e2e job must run only in full mode/,
     ],
     [
       "e2e-build running in every mode",
-      inJob("e2e-build", "    if: needs.mode.outputs.mode == 'full'\n", ""),
+      inJob("e2e-build", " && needs.mode.outputs.mode == 'full'", ""),
       /e2e-build job must run only in full mode/,
     ],
     [
@@ -946,6 +1197,50 @@ describe("checkCiWorkflow", () => {
       "the webpack build dropped",
       inJob("build", "npm run build:webpack", "true"),
       /build job must run the webpack build/,
+    ],
+    // Every check of every Production build, deleted from THAT build's section only (16 mutants): no other build's check may stand in.
+    ...(
+      [
+        ["build:production", "build:production-feedback"],
+        ["build:webpack", "build:production-feedback:webpack"],
+      ] as const
+    ).flatMap(([plain, flaggedBuild]) => [
+      ...[
+        "check:no-e2e-in-build",
+        "check:no-capture-in-build",
+        "check:no-feedback-in-build",
+        "check:client-bundle",
+      ].map((check) => inSection(plain, check)),
+      ...[
+        "check:production-feedback-in-build",
+        "check:no-capture-in-build",
+        "check:no-e2e-in-build",
+        "check:client-bundle",
+      ].map((check) => inSection(flaggedBuild, check)),
+    ]),
+    [
+      "the flagged Production build dropped",
+      inJob("build", "npm run build:production-feedback\n", "true\n"),
+      /build job must run exactly these builds, in order/,
+    ],
+    [
+      "the flagged webpack Production build dropped",
+      inJob("build", "npm run build:production-feedback:webpack\n", "true\n"),
+      /build job must run exactly these builds, in order/,
+    ],
+    [
+      "the positive feedback check dropped from the flagged builds",
+      inJob("build", /npm run check:production-feedback-in-build\n/g, "true\n"),
+      /"build:production-feedback" build section must run check:production-feedback-in-build/,
+    ],
+    [
+      "the flagged build made with the e2e flag",
+      inJob(
+        "build",
+        "        run: npm run build:production-feedback\n",
+        "        env:\n          NEXT_PUBLIC_E2E_BUILD: '1'\n        run: npm run build:production-feedback\n",
+      ),
+      /build job must build exactly like production/,
     ],
     [
       "the production build made with the e2e flag",
@@ -959,17 +1254,26 @@ describe("checkCiWorkflow", () => {
     [
       "the production-mode build replaced by a plain build",
       inJob("build", "npm run build:production\n", "npm run build\n"),
-      /build job is missing npm run build:production/,
+      /build job must run exactly these builds, in order/,
     ],
     [
       "the screenshot capture check dropped",
       inJob("build", /npm run check:no-capture-in-build\n/g, "true\n"),
-      /build job is missing check:no-capture-in-build/,
+      /"build:production" build section must run check:no-capture-in-build/,
     ],
     [
       "the Production feedback exclusion check dropped",
       inJob("build", /npm run check:no-feedback-in-build\n/g, "true\n"),
-      /build job is missing check:no-feedback-in-build/,
+      /"build:production" build section must run check:no-feedback-in-build/,
+    ],
+    [
+      "the Production feedback exclusion check dropped everywhere",
+      inJob(
+        "build",
+        /npm run check:no-feedback-in-build( -- \.vercel\/output \.next)?\n/g,
+        "true\n",
+      ),
+      /"build:webpack" build section must run check:no-feedback-in-build/,
     ],
     [
       "the build job no longer makes the Preview output",
@@ -1122,6 +1426,33 @@ describe("checkCiWorkflow", () => {
       /cache key must include the browser/,
     ],
     [
+      "a cache shared across Ubuntu image versions",
+      inJob("e2e", "-${{ steps.playwright.outputs.image }}", ""),
+      /cache key must include the runner image/,
+    ],
+    [
+      "the image named only in a comment on the key line",
+      inJob(
+        "e2e",
+        "-${{ steps.playwright.outputs.image }}-${{ matrix.browser }}-${{ steps.playwright.outputs.version }}",
+        "-${{ matrix.browser }}-${{ steps.playwright.outputs.version }} # steps.playwright.outputs.image",
+      ),
+      /cache key must include the runner image/,
+    ],
+    [
+      "the image echoed in a different step",
+      inJob("e2e", /(          echo "image=\$\{ImageOS:\?\}" >> "\$GITHUB_OUTPUT"\n)/, "").replace(
+        "      - name: Cache Playwright browsers",
+        '      - name: Elsewhere\n        run: echo "image=${ImageOS:?}" >> "$GITHUB_OUTPUT"\n\n      - name: Cache Playwright browsers',
+      ),
+      /cache key must include the runner image/,
+    ],
+    [
+      "an image output that is never written",
+      inJob("e2e", /echo "image=\$\{ImageOS:\?\}" >> "\$GITHUB_OUTPUT"\n/, ""),
+      /cache key must include the runner image/,
+    ],
+    [
       "fail-fast",
       inJob("e2e", "fail-fast: false", "fail-fast: true"),
       /must not cancel one project/,
@@ -1159,10 +1490,52 @@ describe("checkCiWorkflow", () => {
     [
       "the summary missing a job",
       mutateCi(
-        "needs: [mode, checks, unit, build, e2e-build, e2e]",
-        "needs: [mode, checks, unit, build, e2e-build]",
+        "needs: [mode, scan, checks, unit, build, e2e-build, e2e, bridge]",
+        "needs: [mode, scan, checks, unit, build, e2e-build, bridge]",
       ),
       /ci job must need e2e$/m,
+    ],
+    [
+      "the summary ignoring the bridge",
+      mutateCi(
+        "needs: [mode, scan, checks, unit, build, e2e-build, e2e, bridge]",
+        "needs: [mode, scan, checks, unit, build, e2e-build, e2e]",
+      ),
+      /ci job must need bridge/,
+    ],
+    [
+      "the summary passing any PR base",
+      inJob("ci", '"$GITHUB_BASE_REF" = main', '"$GITHUB_BASE_REF" != ""'),
+      /only into main with a successful bridge/,
+    ],
+    [
+      "the bridge running for forks or other bases",
+      inJob("bridge", /^ {4}if: .+$/m, "    if: github.event_name == 'pull_request'"),
+      /same-repository pull requests into main/,
+    ],
+    [
+      "the bridge gaining write access",
+      inJob("bridge", "      contents: read\n", "      contents: write\n"),
+      /permissions must be exactly read-only/,
+    ],
+    [
+      "the bridge using an environment",
+      inJob("bridge", "    steps:", "    environment: reviewed-package-ci\n    steps:"),
+      /no environment, cache, install, artifact or secret/,
+    ],
+    [
+      "the bridge installing packages",
+      inJob(
+        "bridge",
+        "run: node scripts/ci-tree-bridge.mjs",
+        "run: npm ci && node scripts/ci-tree-bridge.mjs",
+      ),
+      /no environment, cache, install/,
+    ],
+    [
+      "the bridge running the pull request's own helper",
+      inJob("bridge", "          ref: refs/heads/develop\n", ""),
+      /check out develop/,
     ],
     ["the summary skippable", inJob("ci", "    if: always()\n", ""), /must always run/],
     [
@@ -1173,8 +1546,8 @@ describe("checkCiWorkflow", () => {
     [
       "the summary needing the deploy",
       mutateCi(
-        "needs: [mode, checks, unit, build, e2e-build, e2e]",
-        "needs: [mode, checks, unit, build, e2e-build, e2e, deploy]",
+        "needs: [mode, scan, checks, unit, build, e2e-build, e2e, bridge]",
+        "needs: [mode, scan, checks, unit, build, e2e-build, e2e, bridge, deploy]",
       ),
       /only the jobs it summarises/,
     ],
@@ -1199,7 +1572,7 @@ describe("checkCiWorkflow", () => {
       /only for a push to develop/,
     ],
     [
-      "the OLD condition (no status function: skipped after a reused push)",
+      "the OLD condition (no status function: skipped because the bridge job is skipped)",
       inJob(
         "deploy",
         /if: \$\{\{.*\}\}/,
@@ -1257,6 +1630,195 @@ describe("checkCiWorkflow", () => {
     expect(checkCiWorkflow(workflow).join("\n")).toMatch(message);
   });
 
+  const INSTALL_JOBS = ["mode", "checks", "unit", "build", "e2e-build", "e2e"] as const;
+  const PR_JOBS = ["mode", "bridge", "scan", "checks", "unit", "build", "e2e-build", "e2e", "ci"];
+  const inSteps = (job: string, line: string) =>
+    inJob(job, "    steps:\n", `    steps:\n      - run: ${line}\n`);
+  const inHead = (job: string, lines: string) => inJob(job, `  ${job}:\n`, `  ${job}:\n${lines}`);
+  const secret = /no pull request job may reach a secret other than GITHUB_TOKEN/;
+
+  // #455: every way a job a pull request can reach could gain something to steal or a way to change something.
+  describe.each(PR_JOBS)("#455: the PR-reachable %s job may not gain", (job) => {
+    it.each<[string, () => string, RegExp]>([
+      ["a secret", () => inSteps(job, "echo ${{ secrets.VERCEL_TOKEN }}"), secret],
+      ["a bracket-form secret", () => inSteps(job, "echo ${{ secrets['VERCEL_TOKEN'] }}"), secret],
+      ["a bracket-form GITHUB_TOKEN", () => inSteps(job, "echo ${{ secrets['X'] }}"), secret],
+      ["every secret", () => inSteps(job, "echo '${{ toJSON(secrets) }}'"), secret],
+      [
+        "a secret in a step name",
+        () => inSteps(job, "true\n        name: ${{ secrets.X }}"),
+        secret,
+      ],
+      ["a secret in another case", () => inSteps(job, "echo ${{ SECRETS.X }}"), secret],
+      ["inherited secrets", () => inHead(job, "    secrets: inherit\n"), secret],
+      [
+        "an environment",
+        () => inHead(job, "    environment: preview\n"),
+        /must not use any environment/,
+      ],
+      [
+        "an environment in flow style",
+        () => inHead(job, "    env: { a: b }\n    'environment': { name: preview }\n"),
+        /must not use any environment/,
+      ],
+      [
+        "a write permission",
+        () => inHead(job, "    permissions:\n      contents: write\n"),
+        /must not grant any write permission/,
+      ],
+      [
+        "a flow-style write permission",
+        () => inHead(job, "    permissions: { id-token: write }\n"),
+        /must not grant any write permission/,
+      ],
+      [
+        "a called workflow",
+        () => inHead(job, "    uses: ./.github/workflows/deploy-vercel.yml\n"),
+        /only the deploy job may call a reusable workflow/,
+      ],
+      [
+        "a local action",
+        () => inJob(job, "    steps:\n", "    steps:\n      - uses: ./.github/actions/x\n"),
+        /only the deploy job may call a reusable workflow or a local action/,
+      ],
+      ...[
+        "vercel deploy --prod",
+        "vercel",
+        "vercel --prod",
+        "tools/vercel-cli/node_modules/.bin/vercel --prod",
+        "tools/vercel-cli/node_modules/.bin/vercel",
+        "npx vercel",
+        "npx --yes vercel@latest --prod",
+        "tools/vercel-cli/node_modules/.bin/vercel --version && vercel --prod",
+        "node --test tools/vercel-cli/compatibility.test.mjs && vercel --prod",
+      ].map((command): [string, () => string, RegExp] => [
+        `the command "${command}"`,
+        () => inSteps(job, command),
+        /may deploy or talk to Vercel/,
+      ]),
+      [
+        "a Vercel command inside a run block",
+        () => inSteps(job, "|\n          name: x; vercel --prod"),
+        /may deploy or talk to Vercel/,
+      ],
+      ...[
+        `amondnet/vercel-action@${"a".repeat(40)}`,
+        `peaceiris/actions-gh-pages@${"a".repeat(40)}`,
+        `actions/deploy-pages@${"a".repeat(40)}`,
+        "docker://alpine:3",
+      ].map((action): [string, () => string, RegExp] => [
+        `the action ${action.split("@")[0]}`,
+        () => inJob(job, "    steps:\n", `    steps:\n      - uses: ${action}\n`),
+        /may use only these actions/,
+      ]),
+    ])("%s", (_name, mutant, message) => {
+      expect(checkCiWorkflow(mutant()).join("\n")).toMatch(message);
+    });
+  });
+
+  it.each([
+    [
+      "after include",
+      "            browser: chromium\n",
+      "$&        exclude: [{ browser: webkit }]\n",
+    ],
+    ["before include", "        include:\n", "        exclude:\n          - project: phone\n$&"],
+  ])("#455: rejects an e2e matrix exclude %s", (_name, at, to) => {
+    expect(checkCiWorkflow(inJob("e2e", at, to)).join("\n")).toMatch(
+      /must not exclude any project/,
+    );
+  });
+
+  it.each(INSTALL_JOBS)("#455: the %s job cannot stop running on develop pull requests", (job) => {
+    for (const mutant of [
+      inJob(job, /^    if: .+\n/m, ""),
+      inJob(job, "github.base_ref == 'develop'", "github.base_ref == 'nothing'"),
+      inJob(job, /^    if: .+$/m, "    if: github.event_name == 'push'"),
+    ]) {
+      expect(checkCiWorkflow(mutant).join("\n")).toContain("on develop pull requests");
+    }
+  });
+
+  it.each(["mode", "bridge", "scan", "checks", "unit", "build", "e2e-build", "e2e", "ci"])(
+    "#455: no step of the %s job may be skipped on pull requests",
+    (job) => {
+      const skip = "if: github.event_name == 'push'";
+      for (const mutant of [
+        inJob(job, "    steps:\n", `    steps:\n      - ${skip}\n        run: true\n`),
+        inJob(
+          job,
+          "    steps:\n",
+          `    steps:\n      - name: x\n        ${skip}\n        run: true\n`,
+        ),
+      ]) {
+        expect(checkCiWorkflow(mutant).join("\n")).toContain(
+          `no step in the ${job} job may be skipped`,
+        );
+      }
+    },
+  );
+
+  it.each([
+    [
+      "a secret in a workflow-level env",
+      () => mutateCi("jobs:\n", "env:\n  X: ${{ secrets.X }}\njobs:\n"),
+      secret,
+    ],
+    ["a top-level key after the jobs", () => `${ci}env:\n  X: y\n`, /nothing after the jobs/],
+    [
+      "a job declared inline",
+      () => mutateCi("jobs:\n", "jobs:\n  extra: { runs-on: ubuntu-24.04 }\n"),
+      /declared as a plain block/,
+    ],
+    [
+      "an inline privileged trigger",
+      () => mutateCi(/^on:\n/m, "on: [push, pull_request_target]\nx:\n"),
+      /privileged pull_request_target/,
+    ],
+    [
+      "a path filter that skips pull requests",
+      () => mutateCi("  pull_request:\n", "  pull_request:\n    paths: [docs/**]\n"),
+      /triggers must be exactly/,
+    ],
+    [
+      "pull requests into develop no longer triggering",
+      () => mutateCi("      - develop\n", ""),
+      /triggers must be exactly/,
+    ],
+    [
+      "workflow-level write access",
+      () => mutateCi("permissions:\n  contents: read\n", "permissions:\n  contents: write\n"),
+      /workflow permissions must be exactly contents: read/,
+    ],
+    [
+      "no workflow-level permissions (the repository default)",
+      () => mutateCi("permissions:\n  contents: read\n", ""),
+      /workflow permissions must be exactly contents: read/,
+    ],
+    [
+      "a checkout that keeps the token",
+      () => inJob("unit", "persist-credentials: false", "persist-credentials: true"),
+      /every checkout must set persist-credentials: false/,
+    ],
+    [
+      "a reused mode that skips the heavy jobs",
+      () => inJob("ci", "            quick)", "            reused) ;;\n            quick)"),
+      /no reused mode/,
+    ],
+    [
+      "a summary fed made-up job results",
+      () => inJob("ci", "NEEDS: ${{ toJSON(needs) }}", "NEEDS: '{}'"),
+      /must read the real job results/,
+    ],
+    [
+      "a summary fed a made-up mode",
+      () => inJob("ci", "MODE: ${{ needs.mode.outputs.mode }}", "MODE: full"),
+      /must read the real job results/,
+    ],
+  ])("#455: rejects %s", (_name, mutant, message) => {
+    expect(checkCiWorkflow(mutant()).join("\n")).toMatch(message);
+  });
+
   it("is not fooled by comments that mention what a rule bans", () => {
     expect(
       checkCiWorkflow(
@@ -1296,15 +1858,27 @@ describe("checkCiWorkflow", () => {
 describe("the ci summary script, run for real", () => {
   const script = stepScript(ciJob(ci, "ci") ?? "", "Every job must have succeeded");
   type Result = "success" | "failure" | "cancelled" | "skipped";
-  const jobs = ["mode", "checks", "unit", "build", "e2e-build", "e2e"] as const;
-  const needs = (results: Partial<Record<(typeof jobs)[number], Result>>) =>
-    Object.fromEntries(jobs.map((job) => [job, { result: results[job] ?? "success" }]));
+  const jobs = ["mode", "scan", "checks", "unit", "build", "e2e-build", "e2e"] as const;
+  const needs = (results: Partial<Record<(typeof jobs)[number] | "bridge", Result>>) =>
+    Object.fromEntries(
+      [...jobs, "bridge" as const].map((job) => [
+        job,
+        { result: results[job] ?? (job === "bridge" ? "skipped" : "success") },
+      ]),
+    );
   /** Runs the real step in bash with the same env GitHub gives it; returns the exit code. */
-  function run(mode: string, results: Partial<Record<(typeof jobs)[number], Result>>): number {
+  function run(
+    mode: string,
+    results: Partial<Record<(typeof jobs)[number] | "bridge", Result>>,
+    event = "push",
+    baseRef = "",
+  ): number {
     try {
       execFileSync("bash", ["-e", "-c", script], {
         env: {
           ...process.env,
+          GITHUB_EVENT_NAME: event,
+          GITHUB_BASE_REF: baseRef,
           NEEDS: JSON.stringify(needs(results)),
           MODE: mode,
         } as NodeJS.ProcessEnv,
@@ -1327,6 +1901,52 @@ describe("the ci summary script, run for real", () => {
     expect(script.split("\n").length).toBeGreaterThan(8);
   });
 
+  it.each(["pull_request_target", "workflow_run", "workflow_dispatch", ""])(
+    "rejects %s even if every result looks green",
+    (event) => {
+      expect(run("full", {}, event, "develop")).not.toBe(0);
+    },
+  );
+
+  describe("pull requests into develop (#455)", () => {
+    const pr = (mode: string, results: Parameters<typeof run>[1] = {}, base = "develop") =>
+      run(mode, results, "pull_request", base);
+
+    it("passes only when scan, mode, checks and every heavy job succeeded in full mode", () => {
+      expect(pr("full")).toBe(0);
+      for (const job of jobs)
+        for (const bad of ["failure", "cancelled", "skipped"] as const)
+          expect(pr("full", { [job]: bad }), `${job} ${bad}`).not.toBe(0);
+    });
+
+    it("stays red for a draft, and for any mode but full, with the heavy jobs skipped", () => {
+      for (const mode of ["quick", "reused", "", "everything"])
+        expect(pr(mode, skippedHeavy), mode).not.toBe(0);
+    });
+
+    it("is red for any other base, and a main pull request cannot pass without the bridge", () => {
+      for (const base of ["main", "release/v1", ""]) expect(pr("full", {}, base), base).not.toBe(0);
+    });
+  });
+
+  describe("pull requests into main (the tree bridge)", () => {
+    const pr = (results: Parameters<typeof run>[1], base = "main", event = "pull_request") =>
+      run("", { mode: "skipped", checks: "skipped", ...skippedHeavy, ...results }, event, base);
+    it("passes only with a successful bridge and scan, whatever the skipped private jobs say", () => {
+      expect(pr({ bridge: "success" })).toBe(0);
+      for (const bad of ["failure", "cancelled", "skipped"] as const)
+        expect(pr({ bridge: bad }), `bridge ${bad}`).not.toBe(0);
+      expect(pr({ bridge: "success", scan: "failure" })).not.toBe(0);
+    });
+    it("is red for any other base or event, even with a successful bridge", () => {
+      // develop is validated by its own jobs, which were skipped here: the bridge proves nothing for it.
+      for (const base of ["develop", "release/v1", ""])
+        expect(pr({ bridge: "success" }, base), base).not.toBe(0);
+      for (const event of ["push", "pull_request_target", "workflow_run", "workflow_dispatch"])
+        expect(pr({ bridge: "success" }, "main", event), event).not.toBe(0);
+    });
+  });
+
   it("full: passes only when every job succeeded", () => {
     expect(run("full", {})).toBe(0);
     for (const job of jobs) {
@@ -1343,6 +1963,7 @@ describe("the ci summary script, run for real", () => {
         execFileSync("bash", ["-e", "-c", script], {
           env: {
             ...process.env,
+            GITHUB_EVENT_NAME: "push",
             NEEDS: JSON.stringify(partial),
             MODE: "full",
           } as NodeJS.ProcessEnv,
@@ -1356,17 +1977,10 @@ describe("the ci summary script, run for real", () => {
     expect(status).not.toBe(0);
   });
 
-  it("reused: passes with the heavy jobs skipped on purpose, fails if checks or a heavy job failed", () => {
-    expect(run("reused", skippedHeavy)).toBe(0);
-    expect(run("reused", {})).toBe(0);
-    expect(run("reused", { ...skippedHeavy, checks: "failure" })).not.toBe(0);
-    expect(run("reused", { ...skippedHeavy, checks: "skipped" })).not.toBe(0);
-    expect(run("reused", { ...skippedHeavy, mode: "failure" })).not.toBe(0);
-    for (const job of ["unit", "build", "e2e-build", "e2e"] as const) {
-      for (const bad of ["failure", "cancelled"] as const) {
-        expect(run("reused", { ...skippedHeavy, [job]: bad }), `${job} ${bad}`).not.toBe(0);
-      }
-    }
+  it("a push is never green with the heavy jobs skipped, whatever the mode says (no reuse)", () => {
+    expect(run("reused", skippedHeavy)).not.toBe(0);
+    expect(run("reused", {})).not.toBe(0);
+    expect(run("full", skippedHeavy)).not.toBe(0);
   });
 
   it("quick (a draft): always red, even when every job that ran succeeded", () => {

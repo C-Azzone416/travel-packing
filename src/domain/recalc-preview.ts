@@ -1,14 +1,14 @@
 // What changing the packing preferences would do to a trip's list, before it is applied (#203). Pure.
 //
-// This module adds no merge rules. It runs `recalculateSuggestions`, the one thing that ever rewrites a list after a preference
-// change, and describes the difference between the list before and after, so the preview cannot disagree with the result.
+// The preview describes the same merge as `recalculateSuggestions`. The raw suggestions also supply
+// names for suppressed items that never reach the merged list.
 // The rules it shows (all in item-ops.ts): manual, weather and saved-list items are never touched; a user-edited suggestion keeps its
 // own name, quantity and section; an untouched suggestion takes the new quantity; a packed count becomes min(packed, new quantity),
 // the only thing that lowers one; a suggestion the new preferences drop is remembered and comes back, with its edits and packed
 // count, when the preference does; a suppressed optional suggestion is not re-added; Ready is revoked; the bag placement resets
 // only when the Bathroom contents change.
 
-import { CALCULATED_ITEM_IDS, isStapleRederived, recalculateSuggestions } from "./item-ops";
+import { CALCULATED_ITEM_IDS, isStapleRederived, recalculateWithSuggestions } from "./item-ops";
 import { toiletryItems } from "./toiletry-bag";
 import type { SuggestFn, Trip, TripConfig } from "./trip";
 
@@ -87,7 +87,7 @@ export function previewRecalculation<T extends Trip>(
   nextConfig: TripConfig,
   suggest: SuggestFn,
 ): RecalcPreview<T> {
-  const next = recalculateSuggestions(trip, nextConfig, suggest);
+  const { next, suggestions } = recalculateWithSuggestions(trip, nextConfig, suggest);
   const before = new Map(trip.items.map((item) => [item.id, item]));
   const after = new Map(next.items.map((item) => [item.id, item]));
 
@@ -135,12 +135,7 @@ export function previewRecalculation<T extends Trip>(
     added.push({ id: item.id, name: item.name, qty: item.qty, optional: Boolean(item.optional) });
   }
 
-  const calculatedNames = new Map(
-    suggest({ ...nextConfig, start: trip.start, end: trip.end }).items.map((item) => [
-      item.id,
-      item.name,
-    ]),
-  );
+  const calculatedNames = new Map(suggestions.map((item) => [item.id, item.name]));
   const suppressed = Object.keys(trip.suppressedSuggestions)
     .filter((id) => trip.suppressedSuggestions[id])
     .map((id) => ({

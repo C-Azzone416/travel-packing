@@ -1,4 +1,5 @@
 import { mkdirSync } from "node:fs";
+import { inDays } from "./helpers/dates";
 import { expect, test, type Page } from "@playwright/test";
 import { ownerEmailFor } from "./helpers/auth";
 import { tripWithPendingSuggestions } from "./helpers/forecast-trip";
@@ -17,8 +18,6 @@ test.skip(!SHOTS, "set HOME_SHOTS=<folder> to render the design screenshots");
 test.use({ baseURL: `http://localhost:${OPEN_METEO_PORT}`, deviceScaleFactor: 2 });
 
 const FAKE = `http://127.0.0.1:${FAKE_GEOCODER_PORT}`;
-const inDays = (count: number) =>
-  new Date(Date.now() + count * 86_400_000).toISOString().slice(0, 10);
 
 async function shot(page: Page, name: string) {
   mkdirSync(SHOTS!, { recursive: true });

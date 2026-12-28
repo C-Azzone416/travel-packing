@@ -1,4 +1,5 @@
 import { mkdirSync } from "node:fs";
+import { inDays } from "./helpers/dates";
 import { expect, test, type Page } from "@playwright/test";
 import { ownerEmailFor, signInAsOwner } from "./helpers/auth";
 import { setOwnerHomeCity, setTripDates } from "./helpers/database";
@@ -7,8 +8,6 @@ import { setOwnerHomeCity, setTripDates } from "./helpers/database";
 // is saved the same trip starts from it, on the next load and after navigating back from Settings. Seed trips have no origin.
 // Run with HOME_ORIGIN_SHOTS=<folder> to also save the screenshots for design review.
 const SHOTS = process.env.HOME_ORIGIN_SHOTS;
-const inDays = (count: number) =>
-  new Date(Date.now() + count * 86_400_000).toISOString().slice(0, 10);
 const ownerId = () => `e2e-${ownerEmailFor(test.info().project.name)}`;
 const SEATTLE = {
   id: "us-wa-seattle",
@@ -48,10 +47,19 @@ for (const width of [1280, 390]) {
     await expect(unavailable).toHaveCount(0);
     await shot(page, `ocean-${width}-no-home`);
 
-    // Save Home (as Settings would), go to Settings and come back by the navigation, then reload.
+    // Visit Settings after Home has already been read, then save and return within the same document.
+    await page.evaluate(() => {
+      (window as Window & { homeNavSentinel?: boolean }).homeNavSentinel = true;
+    });
+    const nav = page.getByRole("navigation", { name: "Primary navigation" });
+    await nav.getByRole("link", { name: "Settings" }).click();
+    await expect(page.getByRole("heading", { name: "Settings", level: 1 })).toBeVisible();
     await setOwnerHomeCity(ownerId(), SEATTLE);
-    await page.goto("/settings");
-    await page.goto("/");
+    await nav.getByRole("link", { name: "Trips" }).click();
+    await expect(page).toHaveURL(/\/$/);
+    expect(
+      await page.evaluate(() => (window as Window & { homeNavSentinel?: boolean }).homeNavSentinel),
+    ).toBe(true);
     await expect(map.first()).toBeVisible();
     await expect(unavailable).toHaveCount(0);
     await expect(nudge).toHaveCount(0);
@@ -60,5 +68,6 @@ for (const width of [1280, 390]) {
     await page.reload();
     await expect(map.first()).toBeVisible();
     await expect(unavailable).toHaveCount(0);
+    await expect(map.first()).toHaveAttribute("aria-label", /Seattle/);
   });
 }

@@ -1,15 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import {
-  useCallback,
-  useEffect,
-  useId,
-  useLayoutEffect,
-  useRef,
-  useState,
-  type KeyboardEvent,
-} from "react";
+import { useCallback, useEffect, useId, useRef, useState, type KeyboardEvent } from "react";
 
 export type MoreMenuItem =
   | { key: string; label: string; onSelect: () => void; danger?: boolean }
@@ -23,6 +15,20 @@ export interface MoreMenuProps {
   variant?: "ghost" | "secondary";
   /** A save for this trip is in flight: the button waits. */
   disabled?: boolean;
+}
+
+function groupItems(items: readonly MoreMenuItem[]) {
+  const regular: MoreMenuItem[] = [];
+  const danger: MoreMenuItem[] = [];
+  items.forEach((item) => {
+    if ("danger" in item && item.danger) danger.push(item);
+    else regular.push(item);
+  });
+  return { regular, danger };
+}
+
+function focusItem(all: HTMLElement[], index: number) {
+  if (all.length) all[(index + all.length) % all.length].focus();
 }
 
 /**
@@ -42,10 +48,6 @@ export function MoreMenu({ subject, items, variant = "ghost", disabled = false }
   const entries = () => [
     ...(panel.current?.querySelectorAll<HTMLElement>('[role="menuitem"]') ?? []),
   ];
-  const focusItem = (index: number) => {
-    const all = entries();
-    if (all.length) all[(index + all.length) % all.length].focus();
-  };
   const close = useCallback((returnFocus: boolean) => {
     setOpen(false);
     if (returnFocus) button.current?.focus();
@@ -82,7 +84,7 @@ export function MoreMenu({ subject, items, variant = "ghost", disabled = false }
   function openOn(index: number) {
     setOpen(true);
     // The panel mounts on this render; focus the item once it exists.
-    requestAnimationFrame(() => focusItem(index));
+    requestAnimationFrame(() => focusItem(entries(), index));
   }
 
   function onButtonKey(event: KeyboardEvent) {
@@ -103,18 +105,17 @@ export function MoreMenu({ subject, items, variant = "ghost", disabled = false }
   function onMenuKey(event: KeyboardEvent) {
     const all = entries();
     const index = all.indexOf(document.activeElement as HTMLElement);
-    if (event.key === "ArrowDown") focusItem(index + 1);
-    else if (event.key === "ArrowUp") focusItem(index - 1);
-    else if (event.key === "Home") focusItem(0);
-    else if (event.key === "End") focusItem(-1);
+    if (event.key === "ArrowDown") focusItem(all, index + 1);
+    else if (event.key === "ArrowUp") focusItem(all, index - 1);
+    else if (event.key === "Home") focusItem(all, 0);
+    else if (event.key === "End") focusItem(all, -1);
     else if (event.key === "Escape") close(true);
     else if (event.key === "Tab") return close(false);
     else return;
     event.preventDefault();
   }
 
-  const danger = items.filter((item) => "danger" in item && item.danger);
-  const regular = items.filter((item) => !("danger" in item && item.danger));
+  const groups = open ? groupItems(items) : null;
 
   const renderItem = (item: MoreMenuItem) =>
     "href" in item ? (
@@ -160,7 +161,7 @@ export function MoreMenu({ subject, items, variant = "ghost", disabled = false }
       >
         <span aria-hidden="true">⋯</span>
       </button>
-      {open ? (
+      {groups ? (
         <div
           ref={panel}
           id={menuId}
@@ -169,9 +170,9 @@ export function MoreMenu({ subject, items, variant = "ghost", disabled = false }
           className={up ? "more-menu-panel up" : "more-menu-panel"}
           onKeyDown={onMenuKey}
         >
-          {regular.map(renderItem)}
-          {danger.length ? <hr role="separator" /> : null}
-          {danger.map(renderItem)}
+          {groups.regular.map(renderItem)}
+          {groups.danger.length ? <hr role="separator" /> : null}
+          {groups.danger.map(renderItem)}
         </div>
       ) : null}
     </div>

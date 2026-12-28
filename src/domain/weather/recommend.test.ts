@@ -101,6 +101,7 @@ describe("allocateLargestRemainder", () => {
   });
   it("is zero with nothing to allocate", () => {
     expect(allocateLargestRemainder(0, [1, 2])).toEqual([0, 0]);
+    expect(allocateLargestRemainder(-1, [1, 2])).toEqual([0, 0]);
     expect(allocateLargestRemainder(5, [0, 0])).toEqual([0, 0]);
   });
 });
@@ -189,6 +190,22 @@ describe("clothing breakdown", () => {
       "bottoms-shorts": 2,
       "bottoms-pants": 2,
     });
+  });
+  it("counts the last report per date but keeps both reports in clothing reasons", () => {
+    const r = recommend(
+      [
+        day("2026-10-03", { highC: 27 }),
+        day("2026-10-01", { highC: 22 }),
+        day("2026-10-02", { highC: 24, stopIndex: 1 }),
+        day("2026-10-01", { highC: 27 }),
+      ],
+      { end: "2026-10-04" },
+    );
+    // Two hot and two warm reports tie for tops. Each stop has one warm report.
+    expect(r.clothing.map(({ id, qty, reason }) => [id, qty, reason])).toEqual([
+      ["tops-short", 3, "Mostly hot days; 1 warm days in Lisbon"],
+      ["bottoms-shorts", 2, "Mostly hot days; 1 warm days in Edinburgh"],
+    ]);
   });
   it("a day trip yields no clothing lines, with the return outfit on or off", () => {
     for (const returnOutfit of [true, false]) {
@@ -281,6 +298,24 @@ describe("fallback with no usable weather", () => {
     expect(hasUsableWeather([day("2026-10-03")], base)).toBe(true);
     expect(hasUsableWeather([day("2026-10-03")], { ...base, end: "bad" })).toBe(false);
   });
+  it.each([
+    ["2026-09-31", "2026-10-01", "2026-10-01"],
+    ["1969-12-28", "1969-12-32", "1969-12-28"],
+    ["2026-10-02", "2026-10-01", "2026-10-01"],
+  ])("rejects weather for an invalid trip range %s to %s", (start, end, report) => {
+    expect(hasUsableWeather([day(report)], { ...base, start, end })).toBe(false);
+  });
+  it("accepts both endpoints but rejects impossible dates inside the range", () => {
+    const config = { start: "2028-02-29", end: "2028-03-01" };
+    expect(hasUsableWeather([day(config.start)], config)).toBe(true);
+    expect(hasUsableWeather([day(config.end)], config)).toBe(true);
+    const invalid = [day("2028-02-30", { highC: 30 })];
+    expect(hasUsableWeather(invalid, config)).toBe(false);
+    expect(recommend(invalid, config, "beach")).toEqual({
+      clothing: legacyClothing(1, false),
+      extras: [],
+    });
+  });
   it("calculateSuggestions is deep-equal to today's output without weather", () => {
     const plain = calculateSuggestions(base);
     expect(calculateSuggestions(base, undefined)).toEqual(plain);
@@ -318,6 +353,33 @@ describe("conditional items", () => {
     expect(sig(recommend(rainy(2)))).toBe("days");
     expect(sig(recommend([day("2026-10-03", { precipMm: 10 })]))).toBe("heavy");
     expect(sig(recommend(rainy(2, { precipMm: 12 })))).toBe("days+heavy");
+  });
+  it("counts distinct rain reports, including two on one date and an earlier downpour", () => {
+    const both = day("2026-10-06", { precipProbability: 1, precipMm: 10, source: "typical" });
+    const wet = day("2026-10-06", { precipProbability: 1 });
+    const early = day("2026-10-02", { precipMm: 10, source: "typical" });
+    expect(recommend([both, wet, both, early]).extras).toEqual([
+      {
+        semanticId: "weather-umbrella",
+        name: "Compact umbrella",
+        category: "Accessories",
+        qty: 1,
+        optional: false,
+        reason: "Rain likely in Lisbon, Oct 6",
+        tag: "Rain",
+        ruleSignature: "rain",
+      },
+      {
+        semanticId: "weather-rain-jacket",
+        name: "Rain jacket",
+        category: "Clothing",
+        qty: 1,
+        optional: false,
+        reason: "Rain on 3 days in Lisbon, Oct 2–6",
+        tag: "Rain",
+        ruleSignature: "days+heavy",
+      },
+    ]);
   });
   it("swimsuit: optional when only hot, required for beach, at 27 not 26.9", () => {
     expect(extraIds(recommend(withHigh(26.9)))).not.toContain("weather-swimsuit");
@@ -466,6 +528,29 @@ describe("defaultFormatRange and injection", () => {
     expect(defaultFormatRange("2026-10-03", "2026-10-03")).toBe("Oct 3");
     expect(defaultFormatRange("2026-10-03", "2026-10-05")).toBe("Oct 3–5");
     expect(defaultFormatRange("2026-10-30", "2026-11-02")).toBe("Oct 30–Nov 2");
+    expect(defaultFormatRange("bad", "bad")).toBe(" 0");
+  });
+  it("formats every stop in index order even when the only named stop is past the cap", () => {
+    const calls: string[] = [];
+    const r = recommendPacking({
+      days: [
+        day("2026-10-01", { stopIndex: 2, uvIndexMax: 8 }),
+        day("2026-10-02", { stopIndex: 1, uvIndexMax: 8 }),
+        day("2026-10-03", { uvIndexMax: 8 }),
+        day("2026-10-04", { highC: 21, uvIndexMax: null, sunshineHours: 6 }),
+      ],
+      dayStopNames: ["", "", "Lisbon"],
+      config: base,
+      theme: "beach",
+      formatRange: (start) => String(calls.push(start)),
+    });
+    const order = dates(3).reverse();
+    expect(calls).toEqual([...order, ...order]);
+    expect(r.extras.map(({ ruleSignature, reason }) => [ruleSignature, reason])).toEqual([
+      ["beach", "Beach trip"],
+      ["uv+sun+theme", "Strong sun in 1 and 2 and more"],
+      ["uv+beach", "Strong sun in 4 and 5 and more"],
+    ]);
   });
   it("uses an injected formatter", () => {
     const r = recommendPacking({
@@ -531,6 +616,9 @@ describe("reason copy (#108 §7.4)", () => {
     expect(reasonOf(recommend(typical({ lowC: 2 })), "layer-light")).toBe(
       "Often cold at night in Lisbon",
     );
+    const freezing = recommend(typical({ lowC: -1 }));
+    expect(reasonOf(freezing, "layer-warm")).toBe("Often cold at night in Lisbon");
+    expect(reasonOf(freezing, "cold-accessories")).toBe("Often cold at night in Lisbon");
     expect(reasonOf(recommend(typical({ snowCm: 2 })), "weather-snow-boots")).toBe(
       "Snow is common in Lisbon at this time",
     );
@@ -589,5 +677,14 @@ describe("reason copy (#108 §7.4)", () => {
   it("clothing: days with no weather are described as cool", () => {
     const r = recommend([day("2026-10-01", { highC: 30 })]);
     expect(r.clothing.find((l) => l.id === "tops-long")?.reason).toBe("Mostly cool days");
+  });
+  it("breaks a three-band tie in band order and reports only the winning stop's days", () => {
+    const days = dates(9).map((date, i) =>
+      day(date, { highC: [12, 20, 22][i % 3], stopIndex: i < 3 ? 0 : 1 }),
+    );
+    const r = recommend(days, { end: "2026-10-10" });
+    expect(r.clothing.find((line) => line.id === "bottoms-pants")?.reason).toBe(
+      "Mostly warm days; 2 cool days in Edinburgh",
+    );
   });
 });

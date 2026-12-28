@@ -2,6 +2,8 @@
 // Plain text scans, no YAML parser: every rule here is one that must hold line by line. Messages never print file
 // contents beyond a line number.
 
+import ciRunContract from "./ci-run-contract.json" with { type: "json" };
+
 /** Every `uses:` must name a full commit SHA (a tag or branch can be moved); local `./` actions are fine. */
 export function unpinnedActions(workflow: string): string[] {
   const problems: string[] = [];
@@ -15,6 +17,28 @@ export function unpinnedActions(workflow: string): string[] {
     }
   });
   return problems;
+}
+
+/** The only files `.github/workflows` may hold. A new workflow is added here by its own reviewed change (#455). */
+export const WORKFLOW_FILES = ["ci.yml", "deploy-vercel.yml"] as const;
+
+/**
+ * The rules below read `ci.yml` and `deploy-vercel.yml`, so any other workflow could take a secret, an environment or write access
+ * on a pull request unchecked. `names` is everything in the directory. Returns the broken rules (empty when fine).
+ */
+export function workflowDirProblems(names: readonly string[]): string[] {
+  const allowed: readonly string[] = WORKFLOW_FILES;
+  return [
+    ...names
+      .filter((name) => !allowed.includes(name))
+      .map(
+        (name) =>
+          `.github/workflows/${name}: not an allowed workflow file (only ${allowed.join(" and ")})`,
+      ),
+    ...allowed
+      .filter((name) => !names.includes(name))
+      .map((name) => `.github/workflows/${name} is missing`),
+  ];
 }
 
 /**
@@ -68,6 +92,12 @@ export function stepLines(workflow: string, namePrefix: string): string[] | null
   return out;
 }
 
+/** #455 stage 3a: the one install both Preview and Production run (anonymous, public registry, no condition). Exactly as reviewed. */
+export const PUBLIC_INSTALL_STEP = [
+  "- name: Install without package credential",
+  "run: node scripts/public-install.mjs",
+];
+
 /** The three steps that decide whether the stable alias moves, exactly as reviewed (#96). Any change is a deliberate edit here. */
 export const ALIAS_HEAD_STEP = [
   "- name: Is this run still the develop head? (preview only)",
@@ -95,21 +125,49 @@ export const ALIAS_SMOKE_STEP = [
   "ACCOUNT_CLOSURE_MODE: ${{ steps.deploy_env.outputs.account_closure }}",
   'run: npx tsx scripts/smoke-test.ts "https://${PREVIEW_ALIAS}" --account-closure="$ACCOUNT_CLOSURE_MODE"',
 ];
-/** The Production steps (#207), exactly as reviewed: the alias is proven to be THIS deployment before it is smoke-tested, and the smoke test never gets the bypass secret. */
-export const PROD_ALIAS_STEP = [
-  "- name: Prove the Production alias belongs to this deployment",
+/** The Production release stages and stops (never promotes). These three steps are exactly as reviewed. */
+export const PROD_RECORD_STEP = [
+  "- name: Record the live Production deployment",
+  "id: live",
   "if: env.TARGET == 'production'",
   "env:",
   "VERCEL_TOKEN: ${{ secrets.VERCEL_TOKEN }}",
-  "DEPLOY_URL: ${{ steps.deploy.outputs.url }}",
-  'run: npx tsx scripts/verify-production-alias.ts "$DEPLOY_URL" "$PRODUCTION_ALIAS"',
+  "run: npx tsx scripts/staged-production.ts record",
 ];
-export const PROD_SMOKE_STEP = [
-  "- name: Production alias smoke test",
-  "if: env.TARGET == 'production'",
+export const DEPLOY_STEP = [
+  "- name: Deploy",
+  "id: deploy",
   "env:",
-  "ACCOUNT_CLOSURE_MODE: ${{ steps.deploy_env.outputs.account_closure }}",
-  'run: npx tsx scripts/smoke-test.ts "https://${PRODUCTION_ALIAS}" --account-closure="$ACCOUNT_CLOSURE_MODE"',
+  "VERCEL_TOKEN: ${{ secrets.VERCEL_TOKEN }}",
+  "run: |",
+  'log="$RUNNER_TEMP/deploy.log"',
+  "status=0",
+  'if [ "$TARGET" = production ]; then',
+  "tree=$(git rev-parse 'HEAD^{tree}')",
+  'echo "tree=$tree" >> "$GITHUB_OUTPUT"',
+  'url=$(vercel deploy --prebuilt --prod --skip-domain --meta releaseSha="$GITHUB_SHA" --meta releaseTree="$tree" --token="$VERCEL_TOKEN" 2>"$log") || status=$?',
+  "else",
+  'url=$(vercel deploy --prebuilt --target=preview --meta releaseSha="$GITHUB_SHA" --token="$VERCEL_TOKEN" 2>"$log") || status=$?',
+  "fi",
+  'cat "$log" >&2',
+  'if [ "$status" -ne 0 ]; then exit "$status"; fi',
+  'echo "url=$url" >> "$GITHUB_OUTPUT"',
+  'echo "Deployment: SUCCEEDED ($TARGET): $url. The checks after it are reported on their own lines." >> "$GITHUB_STEP_SUMMARY"',
+];
+/** The one step allowed to run after a failure: it only reads, and only once the live deployment was recorded. */
+const STAGED_VERIFY_IF =
+  "if: always() && env.TARGET == 'production' && steps.live.outputs.id != ''";
+export const PROD_VERIFY_STEP = [
+  "- name: Verify the staged Production deployment and report",
+  STAGED_VERIFY_IF,
+  "env:",
+  "VERCEL_TOKEN: ${{ secrets.VERCEL_TOKEN }}",
+  "LIVE_BEFORE_ID: ${{ steps.live.outputs.id }}",
+  "LIVE_BEFORE_SHA: ${{ steps.live.outputs.sha }}",
+  "JOB_STATUS: ${{ job.status }}",
+  "DEPLOY_URL: ${{ steps.deploy.outputs.url }}",
+  "RELEASE_TREE: ${{ steps.deploy.outputs.tree }}",
+  "run: npx tsx scripts/staged-production.ts verify",
 ];
 /** The deployment-URL smoke test is for Previews only: a production deployment's generated address is behind Vercel Authentication. */
 export const DEPLOY_SMOKE_STEP = [
@@ -169,6 +227,9 @@ export function checkVercelConfig(text: string): string[] {
   return problems;
 }
 
+const PREVIEW_ONLY_RING =
+  "${{ needs.gate.outputs.target == 'preview' && secrets.FRAMEBRIAR_CREDENTIAL_KEYS || '' }}";
+
 /** What must be true of `.github/workflows/deploy-vercel.yml`. Returns the broken rules (empty when fine). */
 export function checkDeployWorkflow(workflow: string): string[] {
   const problems: string[] = [];
@@ -195,21 +256,51 @@ export function checkDeployWorkflow(workflow: string): string[] {
     problems.push("the CI check must guard the manual (production) run");
   if (!/scripts\/require-ci\.ts/.test(requireCi))
     problems.push("the CI check must run scripts/require-ci.ts");
+  if (!/^ *run: npx tsx scripts\/require-ci\.ts "\$GITHUB_SHA"$/m.test(requireCi))
+    problems.push("the CI check must pass only the commit, so that only a push run on main counts");
 
-  // The private SDK is fetched with the repository's expiring read-only package token. The gate remains dependency- and
-  // secret-free; the credential reaches only npm's fetch-only application install. Dependency lifecycle scripts run in
-  // a later credential-free step, and Vercel's second install is disabled in vercel.json.
+  // #455 stage 3a: this workflow holds no package credential at all. Production installs anonymously through the one reviewed helper
+  // (the pinned step below), for Preview and Production alike. Dependency lifecycle scripts run later, and Vercel's own install is disabled.
   const permissionBlock = /^permissions:\n((?: {2}.*\n)*)/m.exec(workflow)?.[1] ?? "";
   if (/^ {2}packages:\s*/m.test(permissionBlock))
     problems.push("the deploy workflow must not grant the repository token package access");
   if (stepsOf(jobBody(workflow, "gate") ?? "", "run: npm ci\n").length !== 0)
     problems.push("the release gate must not install dependencies or receive the package secret");
-  const installs = stepsOf(jobBody(workflow, "deploy") ?? "", "run: npm ci --ignore-scripts\n");
+  if (/FRAMEBRIAR_PACKAGES_TOKEN|REVIEWED_PACKAGE_READ|NODE_AUTH_TOKEN/.test(workflow))
+    problems.push("the deploy workflow must not reference any package credential");
+  const gateSetup = stepsOf(jobBody(workflow, "gate") ?? "", "uses: actions/setup-node@");
   if (
-    installs.length !== 1 ||
-    !/NODE_AUTH_TOKEN:\s*\$\{\{\s*secrets\.FRAMEBRIAR_PACKAGES_TOKEN\s*\}\}/.test(installs[0])
+    gateSetup.length !== 1 ||
+    !/^ {10}node-version-file: \.nvmrc$/m.test(gateSetup[0]) ||
+    !/^ {10}package-manager-cache: false$/m.test(gateSetup[0])
   )
-    problems.push("the deploy job must give the Framebriar secret only to its root npm ci step");
+    problems.push(
+      "the release gate runs TypeScript on the Node pinned in .nvmrc, with no npm cache",
+    );
+  const setup = stepsOf(jobBody(workflow, "deploy") ?? "", "uses: actions/setup-node@");
+  if (
+    setup.length !== 1 ||
+    !/^ {10}package-manager-cache: false$/m.test(setup[0]) ||
+    /^ +cache:/m.test(setup[0])
+  )
+    problems.push("the deploy job must not restore or save an npm cache");
+  const deployJob = jobBody(workflow, "deploy") ?? "";
+  if (
+    stepsOf(deployJob, "npm ci --ignore-scripts\n").length !== 0 ||
+    /npm install\b/.test(deployJob)
+  )
+    problems.push(
+      "the deploy job must install dependencies only through scripts/public-install.mjs",
+    );
+  const at = (needle: string) => deployJob.indexOf(needle);
+  if (
+    at("scripts/public-install.mjs") < 0 ||
+    at("scripts/public-install.mjs") > at("Run install scripts without package credential") ||
+    /Preview needs the private/.test(deployJob)
+  )
+    problems.push(
+      "the one anonymous install (Preview and Production) must run before any dependency script, and Preview must not refuse",
+    );
   const installScripts = stepsOf(
     jobBody(workflow, "deploy") ?? "",
     "Run install scripts without package credential",
@@ -232,57 +323,51 @@ export function checkDeployWorkflow(workflow: string): string[] {
     );
   if (!/npx tsx scripts\/check-package-credentials\.ts/.test(buildStep))
     problems.push("vercel build must fail closed when a package credential is present");
-  const previewFeedback = stepsOf(
-    jobBody(workflow, "deploy") ?? "",
-    "Preview contains feedback UI and browser SDK",
-  );
-  if (
-    previewFeedback.length !== 1 ||
-    !/if:\s*env\.TARGET == 'preview'/.test(previewFeedback[0]) ||
-    !/run:\s*npm run check:preview-feedback-in-build -- \.vercel\/output \.next\s*$/m.test(
-      previewFeedback[0],
-    )
-  ) {
-    problems.push("the exact Vercel Preview artifact must prove feedback UI and SDK are present");
-  }
-  for (const [name, command, message] of [
+  // Each deployed target is held to its own artifact check, on the exact Vercel artifact, after the build and before the upload.
+  const scans = [
     [
-      "Production contains no feedback UI or browser SDK",
-      "check:no-feedback-in-build",
-      "the exact Vercel Production artifact must prove feedback UI and SDK are absent",
+      "Preview contains feedback UI and browser SDK",
+      "npm run check:preview-feedback-in-build -- \\.vercel/output \\.next",
+      "preview",
+      "the exact Vercel Preview artifact must prove feedback UI and SDK are present",
+    ],
+    [
+      "Production contains feedback UI and browser SDK, and no browser credential code",
+      "npm run check:production-feedback-in-build -- \\.vercel/output \\.next",
+      "production",
+      "the exact Vercel Production artifact must prove feedback UI and SDK are present and no browser credential code is",
     ],
     [
       "Production contains no screenshot capture",
-      "check:no-capture-in-build",
+      "npm run check:no-capture-in-build -- \\.vercel/output",
+      "production",
       "the exact Vercel Production artifact must prove screenshot capture is absent",
     ],
-  ] as const) {
+    [
+      "Production client bundle holds no secret or server-only code",
+      "npm run check:client-bundle",
+      "production",
+      "the Production client bundle must be scanned for secrets and server-only code",
+    ],
+  ] as const;
+  for (const [name, command, target, message] of scans) {
     const steps = stepsOf(jobBody(workflow, "deploy") ?? "", name);
     if (
       steps.length !== 1 ||
-      !/if:\s*env\.TARGET == 'production'/.test(steps[0]) ||
-      !new RegExp(
-        `run: npm run ${command} -- \\.vercel/output${command === "check:no-feedback-in-build" ? " \\.next" : ""}\\s*$`,
-        "m",
-      ).test(steps[0])
+      !new RegExp(`^\\s*if:\\s*env\\.TARGET == '${target}'\\s*$`, "m").test(steps[0]) ||
+      !new RegExp(`^\\s*run: ${command}\\s*$`, "m").test(steps[0])
     ) {
       problems.push(message);
     }
   }
   const buildIndex = workflow.indexOf("      - name: Build\n");
   const deployIndex = workflow.indexOf("      - name: Deploy\n");
-  for (const check of [
-    "Preview contains feedback UI and browser SDK",
-    "Production contains no feedback UI or browser SDK",
-    "Production contains no screenshot capture",
-  ]) {
+  for (const [check] of scans) {
     const index = workflow.indexOf(`      - name: ${check}\n`);
     if (!(index > buildIndex && index < deployIndex)) {
       problems.push(`${check} must run after build and before deploy`);
     }
   }
-  if (count(/NODE_AUTH_TOKEN:/g) !== 1)
-    problems.push("NODE_AUTH_TOKEN may appear only on the deploy root fetch-only install");
   const cliInstall =
     stepsOf(jobBody(workflow, "deploy") ?? "", "Install the locked Vercel CLI")[0] ?? "";
   if (/NODE_AUTH_TOKEN/.test(cliInstall))
@@ -291,6 +376,17 @@ export function checkDeployWorkflow(workflow: string): string[] {
   // A production build never captures screenshots (#130): the switch is forced off on the build line itself.
   if (!/FEEDBACK_SCREENSHOTS=0 vercel build --prod/.test(workflow))
     problems.push("the production build must set FEEDBACK_SCREENSHOTS=0");
+  // It is also the ONLY deploy build that switches feedback on: repo-controlled, on the build line itself, never from a
+  // deployment setting (check-deploy-env refuses the flag in the pulled environment).
+  if (
+    !/VERCEL_ENV=production FEEDBACK_PRODUCTION_BUILD=1 FEEDBACK_SCREENSHOTS=0 vercel build --prod/.test(
+      workflow,
+    )
+  )
+    problems.push("the production build must set FEEDBACK_PRODUCTION_BUILD=1 on its build line");
+  const uncommented = workflow.replace(/^\s*#.*$/gm, "");
+  if ((uncommented.match(/FEEDBACK_PRODUCTION_BUILD/g) ?? []).length !== 1)
+    problems.push("only the production build line may set FEEDBACK_PRODUCTION_BUILD");
 
   // The gate decides the target and holds no secret and no environment.
   const gate = jobBody(workflow, "gate");
@@ -328,11 +424,11 @@ export function checkDeployWorkflow(workflow: string): string[] {
     }
   }
 
-  // Secrets: the Vercel token only in the five steps that talk to Vercel (pull, deploy, assigning the Preview alias, tidying up old
-  // Previews, and the read-only proof of the Production alias); the database secret only in the deploy job.
-  if (count(/secrets\.VERCEL_TOKEN/g) !== 5)
+  // Secrets: the Vercel token only in the six steps that talk to Vercel (pull, deploy, assigning the Preview alias, tidying up old
+  // Previews, and the two read-only Production steps); the database secret only in the deploy job.
+  if (count(/secrets\.VERCEL_TOKEN/g) !== 6)
     problems.push(
-      "VERCEL_TOKEN must be read by exactly five steps (pull, deploy, the Preview alias, the Preview cleanup and the Production alias proof)",
+      "VERCEL_TOKEN must be read by exactly six steps (pull, deploy, the Preview alias, the Preview cleanup, the live record and the staged verification)",
     );
 
   // The stable Preview alias (#96): assigned only after a green deploy and smoke test, only for the develop head, only for a
@@ -374,10 +470,12 @@ export function checkDeployWorkflow(workflow: string): string[] {
     ["Is this run still the develop head?", ALIAS_HEAD_STEP, "develop head check"],
     ["Assign the stable Preview alias", ALIAS_SET_STEP, "alias assignment"],
     ["Smoke test the alias", ALIAS_SMOKE_STEP, "alias smoke test"],
-    ["Prove the Production alias", PROD_ALIAS_STEP, "Production alias proof"],
-    ["Production alias smoke test", PROD_SMOKE_STEP, "Production alias smoke test"],
+    ["Record the live Production deployment", PROD_RECORD_STEP, "live deployment record"],
+    ["Deploy", DEPLOY_STEP, "deploy"],
+    ["Verify the staged Production deployment", PROD_VERIFY_STEP, "staged verification"],
     ["Smoke test", DEPLOY_SMOKE_STEP, "deployment smoke test"],
     ["Check the deploy environment", DEPLOY_ENV_STEP, "deployment environment check"],
+    ["Install without package credential", PUBLIC_INSTALL_STEP, "anonymous public install"],
     ["Install the locked Vercel CLI", CLI_INSTALL_STEP, "locked Vercel CLI install"],
     ["Put the locked Vercel CLI on the PATH", CLI_PATH_STEP, "Vercel CLI PATH"],
     ["Delete superseded Preview deployments", CLEANUP_STEP, "Preview cleanup"],
@@ -397,7 +495,9 @@ export function checkDeployWorkflow(workflow: string): string[] {
     .split("\n")
     .filter((line) => !/^\s*#/.test(line))
     .join("\n");
-  if (/\b(always|failure|cancelled)\(\)|continue-on-error/.test(code)) {
+  if (
+    /\b(always|failure|cancelled)\(\)|continue-on-error/.test(code.replace(STAGED_VERIFY_IF, ""))
+  ) {
     problems.push(
       "no step may run after a failure or continue past one (the alias must not move then)",
     );
@@ -428,23 +528,34 @@ export function checkDeployWorkflow(workflow: string): string[] {
   if (!/^ {2}PREVIEW_ALIAS: travel-packing-preview\.vercel\.app\b/m.test(workflow)) {
     problems.push("PREVIEW_ALIAS must be travel-packing-preview.vercel.app");
   }
-  // Production (#207): the public alias is the smoke target, only after it is proven to serve this deployment and this commit.
+  // Production stages only. Nothing here may move the public address: no promote, rollback or alias call, by CLI or REST.
   if (!/^ {2}PRODUCTION_ALIAS: packed-smart\.vercel\.app\b/m.test(workflow)) {
     problems.push("PRODUCTION_ALIAS must be packed-smart.vercel.app");
   }
+  if (/\bvercel (promote|rollback|alias)\b|\/promote\b|\/rollback\b|api\.vercel\.com/.test(code)) {
+    problems.push("this workflow never promotes, rolls back or calls the Vercel API inline");
+  }
+  if (!/vercel deploy --prebuilt --prod --skip-domain /.test(code)) {
+    problems.push("a production deploy must be staged with --skip-domain");
+  }
   if (count(/--meta releaseSha="\$GITHUB_SHA"/g) !== 2) {
     problems.push(
-      'both deploys must label the deployment with the release commit (--meta releaseSha="$GITHUB_SHA"), which the alias proof matches',
+      'both deploys must label the deployment with the release commit (--meta releaseSha="$GITHUB_SHA")',
     );
   }
-  const targetCheckStep = workflow.indexOf("scripts/check-deploy-target.ts");
-  const proofAt = workflow.indexOf("scripts/verify-production-alias.ts");
-  const prodSmokeAt = workflow.indexOf('scripts/smoke-test.ts "https://${PRODUCTION_ALIAS}"');
-  if (count(/verify-production-alias\.ts/g) !== 1 || count(/PRODUCTION_ALIAS\}"/g) !== 1) {
-    problems.push("the Production alias is proven by one step and smoke-tested by one step");
-  } else if (!(targetCheckStep < proofAt && proofAt < prodSmokeAt)) {
+  const recordAt = workflow.indexOf("scripts/staged-production.ts record");
+  const stagedAt = workflow.indexOf("scripts/staged-production.ts verify");
+  if (
+    count(/scripts\/staged-production\.ts/g) !== 2 ||
+    !(
+      recordAt >= 0 &&
+      recordAt < workflow.indexOf("db:migrate:remote") &&
+      recordAt < workflow.indexOf("vercel deploy --prebuilt") &&
+      workflow.indexOf("scripts/check-deploy-target.ts") < stagedAt
+    )
+  ) {
     problems.push(
-      "the order must be: deploy target check, Production alias proof, Production alias smoke test",
+      "the order must be: live record, migration, staged deploy, deploy target check, staged verification",
     );
   }
   // Never smoke-test a production deployment's generated address (Vercel Authentication answers there, not the app).
@@ -506,15 +617,21 @@ export function checkDeployWorkflow(workflow: string): string[] {
         problems.push(`${name} must be injected from secrets.${name}`);
       }
     }
+    // Production's key ring is runtime-only (it lives in Vercel Production): only a preview run may be handed one.
+    const ringLine = `FRAMEBRIAR_CREDENTIAL_KEYS: ${PREVIEW_ONLY_RING}`;
+    if (!injection.split("\n").some((line) => line.trim() === ringLine)) {
+      problems.push(
+        "FRAMEBRIAR_CREDENTIAL_KEYS must be passed to the injection step for preview only",
+      );
+    }
+    const values = [...injection.matchAll(/^\s+([A-Z_]+):\s*(.+)$/gm)];
     if (
-      !/^\s+FRAMEBRIAR_CREDENTIAL_KEYS:\s*\$\{\{\s*secrets\.FRAMEBRIAR_CREDENTIAL_KEYS\s*\}\}\s*$/m.test(
-        injection,
+      values.some(
+        ([, name, value]) =>
+          !(name === "FRAMEBRIAR_CREDENTIAL_KEYS" && value.trim() === PREVIEW_ONLY_RING) &&
+          !/^\$\{\{\s*secrets\.[A-Z_]+\s*\}\}$/.test(value.trim()),
       )
     ) {
-      problems.push("FRAMEBRIAR_CREDENTIAL_KEYS must be passed to the injection step from secrets");
-    }
-    const values = [...injection.matchAll(/^\s+[A-Z_]+:\s*(.+)$/gm)].map((match) => match[1]);
-    if (values.some((value) => !/^\$\{\{\s*secrets\.[A-Z_]+\s*\}\}$/.test(value.trim()))) {
       problems.push("the secret injection may take values from secrets.* only");
     }
   }
@@ -632,6 +749,8 @@ export const MIN_CI_TIMEOUT_MINUTES = 35;
 /** The jobs `ci.yml` may have. A new job must be added here, to the `ci` job's needs and to its summary script together. */
 export const CI_JOBS = [
   "mode",
+  "bridge",
+  "scan",
   "checks",
   "unit",
   "build",
@@ -643,7 +762,7 @@ export const CI_JOBS = [
 /** The jobs that wait for the mode and run only in full mode. */
 const HEAVY_JOBS = ["unit", "build", "e2e-build", "e2e"] as const;
 /** The jobs the `ci` summary waits for (everything but itself and the deploy). */
-const SUMMARY_NEEDS = ["mode", "checks", ...HEAVY_JOBS] as const;
+const SUMMARY_NEEDS = ["mode", "bridge", "scan", "checks", ...HEAVY_JOBS] as const;
 
 /** The job names a `needs:` line or list names, from the job's own text. */
 function jobNeeds(job: string): string[] {
@@ -675,19 +794,145 @@ export function ciJob(workflow: string, name: string): string | null {
   return job === null ? null : job.replace(/^\s*#.*\n?/gm, "");
 }
 
+/** The only triggers `ci.yml` may have: no path or branch filter that would skip a develop PR, and no privileged event. */
+export const CI_TRIGGERS = [
+  "on:",
+  "  pull_request:",
+  "    branches:",
+  "      - develop",
+  "      - main",
+  "    types: [opened, synchronize, reopened, ready_for_review]",
+  "  push:",
+  "    branches:",
+  "      - develop",
+  "      - main",
+].join("\n");
+
+/** #455: the events the install jobs run for. A pull request into main is excluded (it has the tree bridge). */
+const INSTALL_EVENTS =
+  "(github.event_name == 'pull_request' && github.base_ref == 'develop') || (github.event_name == 'push' && (github.ref == 'refs/heads/develop' || github.ref == 'refs/heads/main') && github.ref_protected)";
+
+/** Any mention of the secrets context but `secrets.GITHUB_TOKEN`: dot, bracket, `toJSON(secrets)` and `secrets:` forms alike. */
+const OTHER_SECRET = /\bsecrets\b(?!\.GITHUB_TOKEN\b)/i;
+
+/** A plain step or artifact name with no expression in it is prose ("scan for secrets"), not a use of the context. */
+const withoutPlainNames = (text: string) =>
+  text.replace(/^[ \t]*(?:- )?name:(?!.*\$\{\{).*$/gm, "");
+
+/**
+ * The only actions a pull request job may use. Names only: `unpinnedActions` holds each to a full SHA. A new action (a deploy
+ * action above all) is a deliberate edit here.
+ */
+export const PR_ACTIONS = [
+  "actions/checkout",
+  "actions/setup-node",
+  "actions/upload-artifact",
+  "actions/download-artifact",
+  "actions/cache",
+  "gitleaks/gitleaks-action",
+] as const;
+
+/**
+ * The only lines of a pull request job that may mention Vercel: the locked CLI's install, version and offline tests, and the scan of
+ * offline Preview output (`npm run build:preview-output` names no Vercel). Every other form (bare, by path, `npx`) is refused.
+ */
+const PR_VERCEL_LINES: readonly string[] = [
+  "npm ci --prefix tools/vercel-cli --ignore-scripts",
+  "tools/vercel-cli/node_modules/.bin/vercel --version",
+  "node --test tools/vercel-cli/compatibility.test.mjs",
+  "npm run check:preview-feedback-in-build -- .vercel/output .next",
+];
+
+/** A step's or job's title, at the indentations YAML titles have here; a line of a `run:` block is indented further. */
+const TITLE_LINE = /^(?: {4}| {6}- | {8})name:(?!.*\$\{\{).*$/gm;
+
+/**
+ * #455. Everything in `ci.yml` a pull request can reach, which is all of it but the push-only deploy job, must hold nothing to
+ * steal and be able to change nothing: no secret, environment, write permission, privileged trigger, deploy or called workflow.
+ * This detects drift in reviewed YAML. It cannot stop a pull request from editing the workflow and this check together.
+ */
+function prReachableProblems(workflow: string): string[] {
+  const problems: string[] = [];
+  const text = workflow.replace(/^\s*#.*\n?/gm, "");
+  const reachable = text.replace(/^ {2}deploy:[ \t]*\n(?:(?: {4}.*|[ \t]*)(?:\n|$))*/m, "");
+
+  const triggers = /^on:\n(?:(?: .*)?\n)*/m.exec(text)?.[0].replace(/\n\s*$/gm, "");
+  if (triggers?.trimEnd() !== CI_TRIGGERS)
+    problems.push("ci's triggers must be exactly pull_request and push on develop and main");
+  if (/\b(?:pull_request_target|workflow_run)\b/.test(text))
+    problems.push("ci must not use privileged pull_request_target or workflow_run triggers");
+  if (OTHER_SECRET.test(withoutPlainNames(reachable)))
+    problems.push("no pull request job may reach a secret other than GITHUB_TOKEN");
+  if (/(?:^|[\s{,])["']?environment["']?[ \t]*:/m.test(text))
+    problems.push("ci must not use any environment");
+  if (!/^permissions:\n {2}contents: read\n(?! )/m.test(text))
+    problems.push("ci's workflow permissions must be exactly contents: read");
+  if (/:[ \t]*["']?write\b|\bwrite-all\b/.test(text))
+    problems.push("ci must not grant any write permission");
+  if (
+    /^ {4}["']?uses["']?[ \t]*:/m.test(reachable) ||
+    /uses["']?[ \t]*:[ \t]*["']?\.\//.test(reachable)
+  )
+    problems.push("only the deploy job may call a reusable workflow or a local action");
+  const used = reachable.matchAll(/(?:^|[\s{,])["']?uses["']?[ \t]*:[ \t]*["']?([^\s"',}]*)/gm);
+  if (
+    [...used].some((match) => !(PR_ACTIONS as readonly string[]).includes(match[1].split("@")[0]))
+  )
+    problems.push(`a pull request job may use only these actions: ${PR_ACTIONS.join(", ")}`);
+  const vercel = reachable
+    .replace(TITLE_LINE, "")
+    .split("\n")
+    .filter((line) => /vercel/i.test(line))
+    .map((line) => line.trim().replace(/^(?:- )?run: /, ""));
+  if (vercel.some((line) => !PR_VERCEL_LINES.includes(line)))
+    problems.push("no pull request job may deploy or talk to Vercel");
+  const jobsBlock = text
+    .slice(text.search(/^jobs:/m))
+    .split("\n")
+    .slice(1);
+  if (
+    jobsBlock.some((line) => /^(?: {0,2})\S/.test(line) && !/^ {2}[A-Za-z0-9_-]+:\s*$/.test(line))
+  )
+    problems.push("every job must be declared as a plain block, with nothing after the jobs");
+  for (const step of reachable.split(/^(?= {6}- )/m))
+    if (/uses:\s*actions\/checkout@/.test(step) && !/^ {10}persist-credentials: false$/m.test(step))
+      problems.push("every checkout must set persist-credentials: false");
+  return problems;
+}
+
 /**
  * What must be true of `.github/workflows/ci.yml` (#91, #98). Returns the broken rules (empty when fine).
  * The shape: parallel jobs (checks, unit, the production builds, one e2e build shared by phone and desktop e2e on separate
  * runners), one required summary job named `ci` that needs them all, a mode job every heavy job waits for, gitleaks in the
- * checks, and a native-`needs` deploy on develop pushes only.
+ * public scan, the real jobs on pull requests into develop with no secret or environment (#455), and a native-`needs` deploy on
+ * develop pushes only.
  */
 export function checkCiWorkflow(workflow: string): string[] {
-  const problems: string[] = [];
+  const problems: string[] = prReachableProblems(workflow);
   const jobsStart = workflow.search(/^jobs:/m);
   const jobs = [...workflow.matchAll(/^ {2}([A-Za-z0-9_-]+):\s*$/gm)]
     .filter((match) => (match.index ?? 0) > jobsStart)
     .map((match) => match[1]);
   const body = (name: string) => ciJob(workflow, name);
+
+  // Reviewed commands form a closed vocabulary: do not try to recognize every shell spelling of a deploy or a masked
+  // failure. The dependency-free scan and checks both enforce this even when unit is omitted. Comments and blank lines
+  // are ignored; changing executable commands requires updating this reviewed fixture along with the workflow.
+  for (const [name, expected] of Object.entries(ciRunContract)) {
+    const job = body(name) ?? "";
+    const actual = [...job.matchAll(/^        run: (.*)\n/gm)].map((match) => {
+      if (match[1] !== "|") return [match[1].trimEnd()];
+      const block =
+        /^(?:(?:          .*|)\n)*/.exec(job.slice(match.index! + match[0].length))?.[0] ?? "";
+      return block
+        .split("\n")
+        .filter((line) => line.trim())
+        .map((line) => line.slice(10).trimEnd());
+    });
+    const runKeys = [...job.matchAll(/^[ \t]*(?:- )?["']?run["']?\s*:/gm)].length;
+    if (runKeys !== actual.length || JSON.stringify(actual) !== JSON.stringify(expected))
+      problems.push(`the ${name} run commands must be exactly as reviewed in ci-run-contract.json`);
+  }
 
   for (const name of CI_JOBS) if (!body(name)) problems.push(`the ${name} job is missing`);
   for (const name of jobs)
@@ -698,38 +943,60 @@ export function checkCiWorkflow(workflow: string): string[] {
   if (!/^\s*pull_request:/m.test(workflow) || !/^\s*push:/m.test(workflow))
     problems.push("ci must run on pull requests and on pushes");
   if (!/ready_for_review/.test(workflow))
-    problems.push("marking a draft ready must run the full validation (ready_for_review)");
+    problems.push("marking a draft ready must run CI (ready_for_review)");
   if (/^\s*workflow_dispatch:/m.test(workflow.slice(0, jobsStart)))
     problems.push("ci.yml must not be dispatchable by hand");
+  if (/^\s*permissions:\s*(read-all|write-all)/m.test(workflow))
+    problems.push("ci must not grant blanket repository token permissions");
 
   const permissionBlock =
     /^permissions:\n((?: {2}.*\n)*)/m.exec(workflow.slice(0, jobsStart))?.[1] ?? "";
   if (/^ {2}packages:\s*/m.test(permissionBlock))
     problems.push("ci must not grant the repository token package access");
-  const trustedPackageToken =
-    /NODE_AUTH_TOKEN:\s*\$\{\{\s*\(github\.event_name != 'pull_request' \|\| github\.event\.pull_request\.head\.repo\.full_name == github\.repository\) && secrets\.FRAMEBRIAR_PACKAGES_TOKEN \|\| ''\s*\}\}/;
-  for (const name of ["mode", "checks", "unit", "build", "e2e-build", "e2e"] as const) {
-    const installs = stepsOf(body(name) ?? "", "run: npm ci --ignore-scripts\n");
-    if (installs.length !== 1 || !trustedPackageToken.test(installs[0]))
+  // #455. The install jobs run for develop pull requests and develop/main pushes, with an anonymous install and no environment.
+  const rootInstall = ["- name: Install", "run: npm ci --ignore-scripts"];
+  for (const name of ["mode", "checks", ...HEAVY_JOBS]) {
+    const job = body(name) ?? "";
+    const heavy = name !== "mode" && name !== "checks";
+    const condition = heavy
+      ? `(${INSTALL_EVENTS}) && needs.mode.outputs.mode == 'full'`
+      : INSTALL_EVENTS;
+    if (/^ {4}if: (.*)$/m.exec(job)?.[1] !== condition)
       problems.push(
-        `${name}'s fetch-only root install must receive the package token only for pushes and same-repository pull requests`,
+        `${name} job must run only ${heavy ? "in full mode " : ""}on develop pull requests and develop/main pushes`,
       );
-    const scripts = stepsOf(body(name) ?? "", "Run install scripts without package credential");
+    if (
+      stepsOf(job, "run: npm ci --ignore-scripts\n").length !== 1 ||
+      JSON.stringify(stepLines(job, "Install")) !== JSON.stringify(rootInstall)
+    )
+      problems.push(
+        `${name}'s root install must be exactly the reviewed anonymous npm ci step (no package token)`,
+      );
+    const setup = stepsOf(job, "uses: actions/setup-node@");
+    if (
+      setup.length !== 1 ||
+      !/^ {10}package-manager-cache: false$/m.test(setup[0]) ||
+      /^ +cache:/m.test(setup[0])
+    )
+      problems.push(`${name} must disable the npm cache for private packages`);
+    const scripts = stepsOf(job, "Run install scripts without package credential");
     if (
       scripts.length !== 1 ||
       !/run:\s*npm rebuild esbuild unrs-resolver && node scripts\/install-hooks\.mjs/.test(
         scripts[0],
       ) ||
-      /NODE_AUTH_TOKEN|FRAMEBRIAR_PACKAGES_TOKEN/.test(scripts[0])
+      /NODE_AUTH_TOKEN|FRAMEBRIAR_PACKAGES_TOKEN|REVIEWED_PACKAGE_READ/.test(scripts[0])
     ) {
       problems.push(
         `${name}'s dependency lifecycle scripts must run once without package credentials`,
       );
     }
   }
-  if ((workflow.match(/secrets\.FRAMEBRIAR_PACKAGES_TOKEN/g) ?? []).length !== 6)
-    problems.push("the Framebriar package secret may appear only on the six trusted root installs");
-  for (const name of ["mode", "checks", "deploy"] as const)
+  if (/REVIEWED_PACKAGE_READ|NODE_AUTH_TOKEN/.test(workflow))
+    problems.push("ci must not reference any package credential or NODE_AUTH_TOKEN");
+  if (/FRAMEBRIAR_PACKAGES_TOKEN/.test(workflow))
+    problems.push("the retired repository package secret must not be referenced by ci");
+  for (const name of jobs)
     if (/^ {6}packages:\s*/m.test(body(name) ?? ""))
       problems.push(`${name}'s explicit permissions must not grant package access`);
 
@@ -745,8 +1012,8 @@ export function checkCiWorkflow(workflow: string): string[] {
     const job = body(name) ?? "";
     if (!/^ {4}timeout-minutes:\s*\d+/m.test(job))
       problems.push(`the ${name} job needs a timeout-minutes`);
-    if (/secrets\.(?!GITHUB_TOKEN\b|FRAMEBRIAR_PACKAGES_TOKEN\b)/.test(job))
-      problems.push(`the ${name} job must read no secret but GITHUB_TOKEN or the package token`);
+    if (OTHER_SECRET.test(withoutPlainNames(job).replace(/secrets:\s*inherit/g, "")))
+      problems.push(`the ${name} job must read no secret but GITHUB_TOKEN`);
     if (/secrets:\s*inherit/.test(job)) problems.push(`the ${name} job must not inherit secrets`);
     if (/continue-on-error/.test(job))
       problems.push(`the ${name} job must not use continue-on-error`);
@@ -757,25 +1024,83 @@ export function checkCiWorkflow(workflow: string): string[] {
       problems.push(`the ${name} job's timeout-minutes must leave room for a slow runner`);
   }
 
+  // #455 bridge: the only job a main PR needs. Credential-free, read-only, no install, cache, environment or artifact. The helper
+  // it runs is checked out from protected develop (never the pull request's tree). Editing this workflow in a PR still needs review.
+  const bridge = body("bridge") ?? "";
+  if (
+    /^ {4}if: (.*)$/m.exec(bridge)?.[1] !==
+    "github.event_name == 'pull_request' && github.base_ref == 'main' && github.event.pull_request.head.repo.full_name == github.repository"
+  )
+    problems.push("the bridge job must run only for same-repository pull requests into main");
+  if (
+    !/^ {4}permissions:\n {6}contents: read\n {6}actions: read(?: #.*)?\n {6}pull-requests: read\n/m.test(
+      bridge,
+    )
+  )
+    problems.push(
+      "the bridge job's permissions must be exactly read-only contents, actions and pull-requests",
+    );
+  if (
+    /environment:|actions\/(?:cache|upload-artifact|download-artifact)|npm |npx |secrets\.|NODE_AUTH_TOKEN|REVIEWED_PACKAGE_READ|persist-credentials:\s*true/.test(
+      bridge,
+    ) ||
+    !/persist-credentials:\s*false/.test(bridge) ||
+    !/^ {10}ref: refs\/heads\/develop$/m.test(bridge)
+  )
+    problems.push(
+      "the bridge job must check out develop and have no environment, cache, install, artifact or secret",
+    );
+  if (
+    !/^ {10}GH_TOKEN: \$\{\{ github\.token \}\}$/m.test(bridge) ||
+    !/run: node scripts\/ci-tree-bridge\.mjs$/m.test(bridge)
+  )
+    problems.push(
+      "the bridge job must run scripts/ci-tree-bridge.mjs with only the read-only github.token",
+    );
+  if (jobNeeds(bridge).length > 0) problems.push("the bridge job must need nothing");
+
   // The mode job decides once for everyone.
   const mode = body("mode") ?? "";
   if (!/scripts\/ci-mode\.ts/.test(mode)) problems.push("the mode step is missing");
   if (!/^\s+mode:\s*\$\{\{\s*steps\.mode\.outputs\.mode\s*\}\}\s*$/m.test(mode))
     problems.push("the mode job must output the mode");
 
-  // The static checks start at once and run in every mode; gitleaks is first, with the full history.
-  const checks = body("checks") ?? "";
-  if (jobNeeds(checks).length > 0 || /^ {4}if:/m.test(checks))
-    problems.push("the checks job must run in every mode and need nothing");
-  if (!/gitleaks\/gitleaks-action@[0-9a-f]{40}/.test(checks))
-    problems.push("secret scanning (gitleaks) must run inside the checks job");
-  if (!/fetch-depth:\s*0/.test(checks))
+  // No package access or private dependency cache in jobs that can run on PRs.
+  const scan = body("scan") ?? "";
+  if (jobNeeds(scan).length > 0 || /^ {4}if:/m.test(scan))
+    problems.push("the scan job must run in every mode and need nothing");
+  for (const name of ["scan", "ci"]) {
+    if (
+      /FRAMEBRIAR_PACKAGES_TOKEN|REVIEWED_PACKAGE_READ|NODE_AUTH_TOKEN|actions\/cache|npm ci|environment:/i.test(
+        body(name) ?? "",
+      )
+    )
+      problems.push(`${name} must run without private installs, cache or environment access`);
+  }
+  const scanNode = (stepLines(scan, "Node for dependency-free CI contract") ?? []).map((line) =>
+    line.replace(/\s+#.*$/, ""),
+  );
+  if (
+    scanNode.length !== 5 ||
+    scanNode[0] !== "- name: Node for dependency-free CI contract" ||
+    !/^uses: actions\/setup-node@[0-9a-f]{40}$/.test(scanNode[1]) ||
+    scanNode.slice(2).join("\n") !==
+      "with:\nnode-version-file: .nvmrc\npackage-manager-cache: false"
+  )
+    problems.push("scan must set up the supported Node version without package cache or installs");
+  if (/actions\/setup-node/.test(body("ci") ?? ""))
+    problems.push("ci must run without private installs, cache or environment access");
+  if (!/gitleaks\/gitleaks-action@[0-9a-f]{40}/.test(scan))
+    problems.push("secret scanning (gitleaks) must run inside the scan job");
+  if (!/fetch-depth:\s*0/.test(scan))
     problems.push("gitleaks needs the full history (fetch-depth: 0)");
-  if (checks.indexOf("gitleaks/gitleaks-action") > checks.indexOf("npm ci"))
-    problems.push("gitleaks must run before the install, so a leak fails the run first");
+  if (!scan.includes('"$RUNNER_TEMP/actionlint"'))
+    problems.push("the actionlint check is missing from the scan job");
+  const checks = body("checks") ?? "";
+  if (jobNeeds(checks).join() !== "scan")
+    problems.push("the checks job must wait for the scan job only");
   for (const [needle, label] of [
     ["npm run check:repo-hygiene", "repository hygiene"],
-    ['"$RUNNER_TEMP/actionlint"', "actionlint"],
     ["npm run check:workflows", "workflow contract"],
     ["npm run check:audit", "dependency audit gate"],
     ["npm ci --prefix tools/vercel-cli --ignore-scripts", "locked Vercel CLI install"],
@@ -791,8 +1116,17 @@ export function checkCiWorkflow(workflow: string): string[] {
   for (const name of HEAVY_JOBS) {
     const job = body(name) ?? "";
     if (!jobNeeds(job).includes("mode")) problems.push(`the ${name} job must need the mode job`);
-    if (!/^ {4}if:\s*needs\.mode\.outputs\.mode == 'full'\s*$/m.test(job))
-      problems.push(`the ${name} job must run only in full mode`);
+    const expectedNeeds = name === "e2e" ? ["mode", "e2e-build"] : ["mode"];
+    if (jobNeeds(job).join() !== expectedNeeds.join())
+      problems.push(`the ${name} job must need exactly ${expectedNeeds.join(", ")}`);
+    for (const step of job.split(/^(?= {6}- )/m))
+      if (
+        /uses: actions\/checkout@/.test(step) &&
+        /^\s+["']?(?:ref|repository)["']?\s*:/m.test(step)
+      )
+        problems.push(
+          `the ${name} checkout must use this run's source without a ref or repository override`,
+        );
   }
   const requireStep = (name: string, needle: string, message: string) => {
     if (!(body(name) ?? "").includes(needle)) problems.push(message);
@@ -821,14 +1155,50 @@ export function checkCiWorkflow(workflow: string): string[] {
       "the build job must run check:no-e2e-in-build on the Preview output, after build:preview-output",
     );
   }
-  for (const needle of [
-    "npm run build:production\n",
+  // Every Production build in this job is held to ITS OWN four checks, found between that build's step and the next build's step: one
+  // build's checks (or another bundler's) can never stand in for another's. The unflagged builds must stay feedback-free; the flagged
+  // ones (the deploy will set FEEDBACK_PRODUCTION_BUILD=1) must carry the feature and nothing forbidden. The Preview output goes last
+  // (it replaces `.next`) and has its own checks above.
+  const unflagged = [
     "check:no-e2e-in-build",
     "check:no-capture-in-build",
     "check:no-feedback-in-build",
     "check:client-bundle",
-  ]) {
-    requireStep("build", needle, `the build job is missing ${needle.trim()}`);
+  ];
+  const flagged = [
+    "check:production-feedback-in-build",
+    "check:no-capture-in-build",
+    "check:no-e2e-in-build",
+    "check:client-bundle",
+  ];
+  const BUILD_SECTIONS: readonly (readonly [string, readonly string[]])[] = [
+    ["build:production", unflagged],
+    ["build:webpack", unflagged],
+    ["build:production-feedback", flagged],
+    ["build:production-feedback:webpack", flagged],
+  ];
+  const builds = [...buildJob.matchAll(/^[ \t]*run: npm run (build[\w:-]*)[ \t]*$/gm)].map(
+    (match, index, all) => ({
+      name: match[1],
+      text: buildJob.slice(match.index, all[index + 1]?.index),
+    }),
+  );
+  const expectedOrder = [...BUILD_SECTIONS.map(([name]) => name), "build:preview-output"];
+  if (builds.map((build) => build.name).join(" ") !== expectedOrder.join(" ")) {
+    problems.push(
+      `the build job must run exactly these builds, in order: ${expectedOrder.join(", ")}`,
+    );
+  }
+  for (const [name, checks] of BUILD_SECTIONS) {
+    const section = builds.find((build) => build.name === name);
+    for (const check of checks) {
+      if (
+        !section ||
+        !new RegExp(`^[ \\t]*run: npm run ${check}[ \\t]*$`, "m").test(section.text)
+      ) {
+        problems.push(`the "${name}" build section must run ${check} before the next build`);
+      }
+    }
   }
 
   // The production builds never carry the e2e flag or hand anything on; the one e2e build does, to both e2e jobs.
@@ -849,6 +1219,13 @@ export function checkCiWorkflow(workflow: string): string[] {
       problems.push(`only the e2e-build job may upload the e2e build (found in ${name})`);
 
   const e2e = body("e2e") ?? "";
+  if (
+    !/^ {4}timeout-minutes: 45$/m.test(e2e) ||
+    !/^ {8}timeout-minutes: 30$/m.test(stepsOf(e2e, "E2E (${{ matrix.project }})")[0] ?? "")
+  )
+    problems.push(
+      "the e2e budget must allow 30 minutes of tests and 15 minutes of setup and reporting",
+    );
   if (!jobNeeds(e2e).includes("e2e-build"))
     problems.push("the e2e job must need the e2e-build job");
   const matrix = [...e2e.matchAll(/^ {10}- project:\s*(\S+)\s*\n {12}browser:\s*(\S+)\s*$/gm)].map(
@@ -891,6 +1268,18 @@ export function checkCiWorkflow(workflow: string): string[] {
     );
   if (!/key:\s*playwright-[^\n]*matrix\.browser/.test(e2e))
     problems.push("the Playwright cache key must include the browser");
+  const cacheKey = (stepLines(e2e, "Cache Playwright browsers") ?? [])
+    .map((line) => line.replace(/\s+#.*$/, ""))
+    .find((line) => line.startsWith("key:"));
+  const imageStep = stepLines(e2e, "Playwright version") ?? [];
+  if (
+    !cacheKey?.includes("steps.playwright.outputs.image") ||
+    !imageStep.includes("id: playwright") ||
+    !imageStep.some((line) => /^echo "image=\$\{ImageOS:\?\}" >> "\$GITHUB_OUTPUT"$/.test(line))
+  )
+    problems.push("the Playwright cache key must include the runner image (ImageOS)");
+  if (/(?:^|[\s{,])["']?exclude["']?[ \t]*:/m.test(e2e))
+    problems.push("the e2e matrix must not exclude any project");
   if (!/fail-fast:\s*false/.test(e2e))
     problems.push("the e2e matrix must not cancel one project when the other fails");
   if (/^ {6}max-parallel:/m.test(e2e))
@@ -906,7 +1295,7 @@ export function checkCiWorkflow(workflow: string): string[] {
   if (/--shard|workers/.test(e2e))
     problems.push("the e2e job runs its project whole, on one worker");
 
-  // A job that runs AFTER a job which can be skipped (a heavy job, in quick or reused mode) gets an implicit success() unless its
+  // A job that runs AFTER a job which can be skipped (a heavy job in quick mode, or the bridge on a push) gets an implicit success() unless its
   // if names a status function, and that is false when any ancestor was skipped. Only `ci` and `deploy` do that on purpose.
   const needsOf = new Map(jobs.map((name) => [name, jobNeeds(body(name) ?? "")]));
   const ancestors = (name: string, seen = new Set<string>()): Set<string> => {
@@ -928,6 +1317,13 @@ export function checkCiWorkflow(workflow: string): string[] {
       );
   }
 
+  // A skipped step leaves its job green, so no step a pull request reaches may be conditional except to run after a failure.
+  for (const name of jobs.filter((job) => job !== "deploy")) {
+    const conditions = (body(name) ?? "").matchAll(/^(?: {6}- | {8})if:\s*(.*)$/gm);
+    if ([...conditions].some((match) => match[1] !== "always()"))
+      problems.push(`no step in the ${name} job may be skipped (only if: always() is allowed)`);
+  }
+
   // The summary: the one required check.
   const ci = body("ci") ?? "";
   const needs = jobNeeds(ci);
@@ -940,16 +1336,33 @@ export function checkCiWorkflow(workflow: string): string[] {
   if (/^ {4}if:/m.test(ci) && !/^ {4}if:\s*always\(\)\s*$/m.test(ci))
     problems.push("the ci job must not be skippable");
   const script = stepScript(ci, "Every job must have succeeded");
-  for (const piece of ["quick)", "full)", "reused)", "fail"])
+  if (
+    !/^ {10}NEEDS: \$\{\{ toJSON\(needs\) \}\}$/m.test(ci) ||
+    !/^ {10}MODE: \$\{\{ needs\.mode\.outputs\.mode \}\}$/m.test(ci)
+  )
+    problems.push("the ci summary must read the real job results and mode");
+  const developOnly = 'pull_request) [ "$GITHUB_BASE_REF" = develop ] || fail';
+  if (!script.includes(developOnly) || !script.includes('*) fail "unexpected event"'))
+    problems.push("the ci summary may validate only a push or a pull request into develop");
+  if (
+    !script.includes(
+      'if [ "$GITHUB_EVENT_NAME" = pull_request ] && [ "$GITHUB_BASE_REF" = main ] && [ "$(result bridge)" = success ]; then',
+    ) ||
+    script.indexOf("= pull_request ]") > script.indexOf(developOnly)
+  )
+    problems.push("the ci summary may pass a pull request only into main with a successful bridge");
+  for (const piece of ["quick)", "full)", "fail"])
     if (!script.includes(piece))
       problems.push(`the ci summary must handle ${piece.replace(")", "")}`);
+  if (/\breused\b/.test(script))
+    problems.push("the ci summary must not accept skipped heavy jobs (no reused mode)");
 
   const deploy = body("deploy");
   if (deploy) {
     if (!jobNeeds(deploy).includes("ci") || jobNeeds(deploy).length !== 1)
       problems.push("the deploy job must need ci, and only ci");
     // The condition is exactly these terms, joined by &&. A status function is required: without one the job gets an implicit
-    // success() that fails when any ancestor was skipped, and a reused push skips the heavy jobs behind `ci` (#105).
+    // success() that fails when any ancestor was skipped, and a push skips the bridge job behind `ci` (#105).
     const condition = (/^ {4}if:\s*(.*)$/m.exec(deploy)?.[1] ?? "")
       .replace(/^\$\{\{\s*/, "")
       .replace(/\s*\}\}$/, "")
@@ -958,7 +1371,7 @@ export function checkCiWorkflow(workflow: string): string[] {
     if (condition.includes("||")) problems.push("the deploy job's condition must not use ||");
     if (!terms.includes("!cancelled()") && !terms.includes("always()"))
       problems.push(
-        "the deploy job needs a status function (!cancelled()) in its if, or a reused push (heavy jobs skipped) never deploys",
+        "the deploy job needs a status function (!cancelled()) in its if, or a push (bridge skipped) never deploys",
       );
     if (!terms.includes("needs.ci.result == 'success'"))
       problems.push(

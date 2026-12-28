@@ -1,11 +1,8 @@
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterAll, describe, expect, it, vi } from "vitest";
-import { PGlite } from "@electric-sql/pglite";
-import { drizzle } from "drizzle-orm/pglite";
-import { loadMigrations, migrateUp } from "../db/migrator";
-import { MIGRATIONS_DIR } from "../db/__fixtures__/db";
+import { afterAll, describe, expect, it, onTestFinished, vi } from "vitest";
+import { createMigratedDb } from "../db/__fixtures__/db";
 import type { Db } from "../db/retention";
 import * as schema from "../db/schema";
 import {
@@ -26,9 +23,9 @@ afterAll(() => rmSync(scratch, { recursive: true, force: true }));
 
 /** One in-memory database shared by the fake openers, so the CLI really seeds something we can inspect. */
 async function fakeDeps() {
-  const client = new PGlite();
-  await migrateUp(client, loadMigrations(MIGRATIONS_DIR));
-  const db = drizzle(client, { schema }) as unknown as Db;
+  const { client, db: migrated } = await createMigratedDb();
+  onTestFinished(() => client.close());
+  const db = migrated as unknown as Db;
   const logs: string[] = [];
   const closed: string[] = [];
   const opened: string[] = [];
@@ -51,18 +48,40 @@ async function fakeDeps() {
   return { client, deps, logs, closed, opened, tripOwners };
 }
 
+/** A refusal must happen before either opener runs, even when opening would itself fail. */
+async function expectRefused(
+  argv: string[],
+  env: Record<string, string | undefined>,
+  reason: string,
+) {
+  const open = vi.fn(async () => {
+    throw new Error("Unexpected database open");
+  });
+  const today = vi.fn(() => "2026-10-16");
+  const logs: string[] = [];
+  const code = await runSeedCli(argv, env, {
+    openLocal: open,
+    openRemote: open,
+    today,
+    log: (line) => logs.push(line),
+  });
+  expect(open).not.toHaveBeenCalled();
+  expect(today).not.toHaveBeenCalled();
+  expect(code).toBe(1);
+  expect(logs).toEqual([`db:seed refused: ${reason}`]);
+}
+
 const REMOTE = "postgres://user:pw@ep-dev-branch-123.us-west-2.aws.neon.tech/devdb";
 const ALLOW_REMOTE = { SEED_ALLOWED_HOSTS: "ep-dev-branch-123.us-west-2.aws.neon.tech" };
 
 describe("runSeedCli: local", () => {
   it("seeds a local database by default and prints only a summary", async () => {
-    const { client, deps, logs, closed, opened, tripOwners } = await fakeDeps();
+    const { deps, logs, closed, opened, tripOwners } = await fakeDeps();
     expect(await runSeedCli([], {}, deps)).toBe(0);
     expect(opened).toEqual([`local:${DEFAULT_LOCAL_DIR}`]);
     expect(await tripOwners()).toEqual([DEFAULT_OWNER_ID]);
     expect(logs).toEqual(["seeded synthetic data: 2 trips and 11 staples for one owner"]);
     expect(closed).toEqual(["local"]);
-    await client.close();
   });
 
   it.each([
@@ -70,10 +89,9 @@ describe("runSeedCli: local", () => {
     [["--pglite=/tmp/y"], "/tmp/y"],
     [["--pglite"], DEFAULT_LOCAL_DIR],
   ])("reads the local directory from %j", async (argv, dir) => {
-    const { client, deps, opened } = await fakeDeps();
+    const { deps, opened } = await fakeDeps();
     await runSeedCli(argv, {}, deps);
     expect(opened).toEqual([`local:${dir}`]);
-    await client.close();
   });
 
   it.each([
@@ -83,10 +101,9 @@ describe("runSeedCli: local", () => {
     [["--owner", "cli-owner"], { SEED_OWNER_ID: "env-owner" }, "cli-owner"],
     [["--owner"], {}, DEFAULT_OWNER_ID],
   ])("picks the owner from %j and env %j", async (argv, env, owner) => {
-    const { client, deps, tripOwners } = await fakeDeps();
+    const { deps, tripOwners } = await fakeDeps();
     await runSeedCli(argv, env, deps);
     expect(await tripOwners()).toEqual([owner]);
-    await client.close();
   });
 
   it("dates the sample trips from the injected run date, not a fixed one", async () => {
@@ -107,33 +124,30 @@ describe("runSeedCli: local", () => {
       "SELECT w.label FROM weather_suggestions w JOIN trips t ON t.id = w.trip_id WHERE t.destination = 'San Diego'",
     );
     expect(forecast.rows[0]?.label).toBe("Close forecast");
-    await client.close();
   });
 
   it("ignores unknown arguments", async () => {
-    const { client, deps } = await fakeDeps();
+    const { deps } = await fakeDeps();
     expect(await runSeedCli(["--whatever", "x"], {}, deps)).toBe(0);
-    await client.close();
   });
 });
 
 describe("runSeedCli: remote", () => {
   it("needs --yes before touching a remote database, and opens nothing without it", async () => {
-    const { client, deps, logs, opened } = await fakeDeps();
-    expect(await runSeedCli([], { SEED_DATABASE_URL: REMOTE, ...ALLOW_REMOTE }, deps)).toBe(1);
-    expect(logs).toEqual(["db:seed refused: seeding a remote database needs --yes"]);
-    expect(opened).toEqual([]);
-    await client.close();
+    await expectRefused(
+      [],
+      { SEED_DATABASE_URL: REMOTE, ...ALLOW_REMOTE },
+      "seeding a remote database needs --yes",
+    );
   });
 
   it("seeds a remote database named by SEED_DATABASE_URL when confirmed", async () => {
-    const { client, deps, closed, opened, tripOwners } = await fakeDeps();
+    const { deps, closed, opened, tripOwners } = await fakeDeps();
     const env = { SEED_DATABASE_URL: REMOTE, SEED_OWNER_ID: "real-owner-id", ...ALLOW_REMOTE };
     expect(await runSeedCli(["--yes"], env, deps)).toBe(0);
     expect(opened).toEqual([`remote:${REMOTE}`]);
     expect(closed).toEqual(["remote"]);
     expect(await tripOwners()).toEqual(["real-owner-id"]);
-    await client.close();
   });
 
   it.each([
@@ -144,48 +158,40 @@ describe("runSeedCli: remote", () => {
   ])(
     "refuses a remote seed with %s: nothing opened, nothing written",
     async (_name, argv, extra) => {
-      const { client, deps, logs, opened, tripOwners } = await fakeDeps();
       const env = { SEED_DATABASE_URL: REMOTE, ...ALLOW_REMOTE, ...extra };
-      expect(await runSeedCli(["--yes", ...argv], env, deps)).toBe(1);
-      expect(logs).toEqual([
-        "db:seed refused: seeding a remote database needs an explicit owner (SEED_OWNER_ID or --owner)",
-      ]);
-      expect(opened).toEqual([]);
-      expect(await tripOwners()).toEqual([]);
-      await client.close();
+      await expectRefused(
+        ["--yes", ...argv],
+        env,
+        "seeding a remote database needs an explicit owner (SEED_OWNER_ID or --owner)",
+      );
     },
   );
 
   it("accepts the owner from --owner for a remote seed", async () => {
-    const { client, deps, tripOwners } = await fakeDeps();
+    const { deps, tripOwners } = await fakeDeps();
     const env = { SEED_DATABASE_URL: REMOTE, ...ALLOW_REMOTE };
     expect(await runSeedCli(["--yes", "--owner", "cli-owner-id"], env, deps)).toBe(0);
     expect(await tripOwners()).toEqual(["cli-owner-id"]);
-    await client.close();
   });
 
   it("never reads the app's DATABASE_URL as a target", async () => {
-    const { client, deps, opened } = await fakeDeps();
+    const { deps, opened } = await fakeDeps();
     await runSeedCli(["--yes"], { DATABASE_URL: REMOTE }, deps);
     expect(opened).toEqual([`local:${DEFAULT_LOCAL_DIR}`]);
-    await client.close();
   });
 });
 
 describe("runSeedCli: refuses production and unsafe targets", () => {
   it.each([
-    ["NODE_ENV=production", { NODE_ENV: "production" }, ["--yes"]],
-    ["a Vercel runtime", { VERCEL: "1", SEED_DATABASE_URL: REMOTE }, ["--yes"]],
-    ["the app's own database", { DATABASE_URL: REMOTE, SEED_DATABASE_URL: REMOTE }, ["--yes"]],
-    ["an invalid URL", { SEED_DATABASE_URL: "not a url" }, ["--yes"]],
-  ])("%s: exit 1, nothing opened, nothing written", async (_name, env, argv) => {
-    const { client, deps, logs, opened, tripOwners } = await fakeDeps();
-    expect(await runSeedCli(argv, env, deps)).toBe(1);
-    expect(opened).toEqual([]);
-    expect(await tripOwners()).toEqual([]);
-    expect(logs).toHaveLength(1);
-    expect(logs[0].startsWith("db:seed refused: ")).toBe(true);
-    await client.close();
+    ["NODE_ENV is production", { NODE_ENV: "production" }],
+    ["this is a Vercel runtime", { VERCEL: "1", SEED_DATABASE_URL: REMOTE }],
+    [
+      "SEED_DATABASE_URL points at the same database as DATABASE_URL",
+      { DATABASE_URL: REMOTE, SEED_DATABASE_URL: REMOTE },
+    ],
+    ["SEED_DATABASE_URL is not a valid connection URL", { SEED_DATABASE_URL: "not a url" }],
+  ])("%s: exit 1, nothing opened, nothing written", async (reason, env) => {
+    await expectRefused(["--yes"], env, reason);
   });
 });
 

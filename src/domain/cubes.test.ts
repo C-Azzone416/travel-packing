@@ -7,6 +7,7 @@ import {
   cubeForItem,
   isCube,
   itemCube,
+  itemsByCube,
   morningOfCubesFor,
   weatherCubeLabel,
   type Cube,
@@ -76,6 +77,17 @@ describe("category -> cube mapping (#378)", () => {
   it("uses the cube an item was given, else the one its category implies", () => {
     expect(itemCube({ id: "tops", category: "Clothing" })).toBe("clothing");
     expect(itemCube({ id: "tops", category: "Clothing", cube: "misc" })).toBe("misc");
+  });
+
+  it("groups assigned and inferred items together without sharing arrays between trips", () => {
+    const charger = { id: "charger", category: "Pack last" };
+    const moved = { id: "pouch", category: "Accessories", cube: "tech" } as const;
+    const items = [charger, { id: "tops", category: "Clothing" }, moved];
+    const groups = itemsByCube(items);
+    expect(groups.get("tech")).toEqual([charger, moved]);
+    expect(groups.get("clothing")).toEqual([items[1]]);
+    expect(groups.has("misc")).toBe(false);
+    expect(itemsByCube(items).get("tech")).not.toBe(groups.get("tech"));
   });
 
   it("validates cube names", () => {

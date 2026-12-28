@@ -505,6 +505,9 @@ test.describe("design's known items", DEVICE, () => {
   test("the fixed bottom navigation never covers the last content", async ({ page }) => {
     await page.setViewportSize({ width: 390, height: 600 });
     await openDashboard(page);
+    // Wait for pending page data and fonts before measuring the final scrollable content.
+    await page.waitForLoadState("networkidle");
+    await page.evaluate(() => document.fonts.ready);
     await page.evaluate(() => window.scrollTo(0, document.body.scrollHeight));
     const nav = (await page.getByRole("navigation", { name: "Primary navigation" }).boundingBox())!;
     const lastBottom = await page.evaluate(() => {

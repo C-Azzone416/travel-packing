@@ -1,5 +1,5 @@
 // Usage: tsx scripts/check-workflows.ts   (from the repository root; CI runs it next to actionlint)
-// Every workflow's actions must be pinned to a full SHA, the deploy workflow must keep its safety contract, and ci.yml
+// .github/workflows may hold only ci.yml and deploy-vercel.yml. Every workflow's actions must be pinned to a full SHA, the deploy workflow must keep its safety contract, and ci.yml
 // must run the same checks as `npm run verify`.
 import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
@@ -10,12 +10,20 @@ import {
   dependabotProblems,
   checkVercelCliLock,
   unpinnedActions,
+  WORKFLOW_FILES,
+  workflowDirProblems,
 } from "../src/tooling/workflow-check";
 import { e2eProjectParityProblems, verifyParityProblems } from "../src/tooling/verify";
 
 const dir = join(".github", "workflows");
 let failed = false;
-for (const file of readdirSync(dir).filter((name) => /\.ya?ml$/.test(name))) {
+// .DS_Store is the macOS Finder's, is git-ignored and is nothing GitHub reads.
+const present = readdirSync(dir).filter((name) => name !== ".DS_Store");
+for (const problem of workflowDirProblems(present)) {
+  console.error(problem);
+  failed = true;
+}
+for (const file of WORKFLOW_FILES.filter((name) => present.includes(name))) {
   const text = readFileSync(join(dir, file), "utf8");
   const problems = [
     ...unpinnedActions(text),

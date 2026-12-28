@@ -4,7 +4,6 @@
 import {
   isToiletryItem,
   toiletryContentsComplete,
-  toiletryItems,
   type PackableItem,
   type ReadinessTrip,
 } from "./toiletry-bag";
@@ -52,7 +51,7 @@ export function normalizeQty(qty: number): number {
 
 export function allPacked(trip: ReadinessTrip): boolean {
   const itemsPacked = trip.items.length > 0 && trip.items.every((item) => item.packed >= item.qty);
-  return itemsPacked && (toiletryItems(trip).length === 0 || trip.toiletryBagPacked);
+  return itemsPacked && (!trip.items.some(isToiletryItem) || trip.toiletryBagPacked);
 }
 
 /**
@@ -63,10 +62,11 @@ export function allPacked(trip: ReadinessTrip): boolean {
  */
 export function packedTotals(trip: ReadinessTrip): { packed: number; total: number } {
   return trip.items.reduce(
-    (sum, item) => ({
-      packed: sum.packed + Math.min(item.packed, item.qty),
-      total: sum.total + item.qty,
-    }),
+    (sum, item) => {
+      sum.packed += Math.min(item.packed, item.qty);
+      sum.total += item.qty;
+      return sum;
+    },
     { packed: 0, total: 0 },
   );
 }
@@ -90,69 +90,71 @@ function findItem(trip: ReadinessTrip, itemId: string): PackableItem | undefined
   return trip.items.find((item) => item.id === itemId);
 }
 
+function updatePacked<T extends ReadinessTrip>(
+  trip: T,
+  itemId: string,
+  countFor: (item: PackableItem) => number,
+): CommandResult<T> {
+  const item = findItem(trip, itemId);
+  if (!item) return rejected(trip, "ITEM_NOT_FOUND");
+  const nextPacked = clampPacked(countFor(item), item.qty);
+  if (nextPacked === item.packed) return accepted(trip);
+
+  const next = normalize(replaceItem(trip, { ...item, packed: nextPacked }));
+  return accepted(next, {
+    promptBagPlacement:
+      isToiletryItem(item) &&
+      !next.toiletryBagPacked &&
+      !toiletryContentsComplete(trip) &&
+      toiletryContentsComplete(next),
+    reviewPrompt: allPacked(next) && !next.ready,
+  });
+}
+
 export function setPacked<T extends ReadinessTrip>(
   trip: T,
   itemId: string,
   packed: number,
 ): CommandResult<T> {
-  const item = findItem(trip, itemId);
-  if (!item) return rejected(trip, "ITEM_NOT_FOUND");
-  const nextPacked = clampPacked(packed, item.qty);
-  if (nextPacked === item.packed) return accepted(trip);
-
-  const next = normalize(replaceItem(trip, { ...item, packed: nextPacked }));
-  const completedContents = !toiletryContentsComplete(trip) && toiletryContentsComplete(next);
-  return accepted(next, {
-    promptBagPlacement: isToiletryItem(item) && completedContents && !next.toiletryBagPacked,
-    reviewPrompt: allPacked(next) && !next.ready,
-  });
+  return updatePacked(trip, itemId, () => packed);
 }
 
 /**
  * Set several items' packed counts as ONE change ("All in" and its Undo, #386): every entry is applied, or none is (an unknown
  * item rejects the whole command and returns the trip as it was). The signals are the combined ones, as if the entries had been
- * ticked one after another.
+ * ticked one after another. Keep any bag prompt, but only offer review for the final list.
  */
 export function setPackedMany<T extends ReadinessTrip>(
   trip: T,
   entries: readonly { itemId: string; packed: number }[],
 ): CommandResult<T> {
   let next = trip;
-  let signals = NO_SIGNALS;
+  let promptBagPlacement = false;
   for (const entry of entries) {
     const result = setPacked(next, entry.itemId, entry.packed);
     if (!result.ok) return rejected(trip, result.reason);
     next = result.trip;
-    signals = {
-      promptBagPlacement: signals.promptBagPlacement || result.signals.promptBagPlacement,
-      reviewPrompt: signals.reviewPrompt || result.signals.reviewPrompt,
-    };
+    promptBagPlacement = promptBagPlacement || result.signals.promptBagPlacement;
   }
-  return accepted(next, { ...signals, reviewPrompt: allPacked(next) && !next.ready });
+  return accepted(next, { promptBagPlacement, reviewPrompt: allPacked(next) && !next.ready });
 }
 
 export function togglePacked<T extends ReadinessTrip>(trip: T, itemId: string): CommandResult<T> {
-  const item = findItem(trip, itemId);
-  if (!item) return rejected(trip, "ITEM_NOT_FOUND");
-  return setPacked(trip, itemId, item.packed >= item.qty ? 0 : item.qty);
+  return updatePacked(trip, itemId, (item) => (item.packed >= item.qty ? 0 : item.qty));
 }
 
 export function incrementPacked<T extends ReadinessTrip>(
   trip: T,
   itemId: string,
 ): CommandResult<T> {
-  const item = findItem(trip, itemId);
-  if (!item) return rejected(trip, "ITEM_NOT_FOUND");
-  return setPacked(trip, itemId, item.packed + 1);
+  return updatePacked(trip, itemId, (item) => item.packed + 1);
 }
 
 export function decrementPacked<T extends ReadinessTrip>(
   trip: T,
   itemId: string,
 ): CommandResult<T> {
-  const item = findItem(trip, itemId);
-  if (!item) return rejected(trip, "ITEM_NOT_FOUND");
-  return setPacked(trip, itemId, item.packed - 1);
+  return updatePacked(trip, itemId, (item) => item.packed - 1);
 }
 
 /** Edit an item's quantity. Always revokes Ready; a changed Bathroom quantity invalidates bag placement. */
@@ -213,7 +215,7 @@ export function revokeReadyForChange<T extends ReadinessTrip>(
   change: ChecklistChange,
 ): CommandResult<T> {
   void change;
-  return accepted(trip.ready ? { ...trip, ready: false } : trip);
+  return markNotReady(trip);
 }
 
 /** Explicit confirmation that the bag is in the suitcase. Requires all Bathroom contents checked. */

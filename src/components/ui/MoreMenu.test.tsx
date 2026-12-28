@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { MoreMenu } from "./MoreMenu";
 
 function setup(props: Partial<React.ComponentProps<typeof MoreMenu>> = {}) {
@@ -140,7 +140,10 @@ describe("MoreMenu", () => {
     await user.click(button());
     expect(screen.queryByRole("menu")).toBeNull();
     await user.click(button());
-    await user.click(screen.getByRole("menuitem", { name: "Copy trip" }));
+    const link = screen.getByRole("menuitem", { name: "Copy trip" });
+    // jsdom cannot navigate to the copy page. Keep the real click and menu close.
+    link.addEventListener("click", (event) => event.preventDefault(), { once: true });
+    await user.click(link);
     expect(screen.queryByRole("menu")).toBeNull();
   });
 
@@ -154,10 +157,33 @@ describe("MoreMenu", () => {
     await user.click(button());
     expect(screen.queryByRole("separator")).toBeNull();
   });
+
+  it("preserves order within each group when links and actions are interleaved", async () => {
+    const remove = vi.fn();
+    const { user } = setup({
+      items: [
+        { key: "discard", label: "Discard", onSelect: vi.fn(), danger: true },
+        { key: "copy", label: "Copy trip", href: "/trips/new?copy=x" },
+        { key: "remove", label: "Remove", onSelect: remove, danger: true },
+        { key: "archive", label: "Archive", onSelect: vi.fn(), danger: false },
+      ],
+    });
+    await user.click(button());
+    expect([...screen.getByRole("menu").children].map((node) => node.textContent)).toEqual([
+      "Copy trip",
+      "Archive",
+      "",
+      "Discard",
+      "Remove",
+    ]);
+    expect(screen.getByRole("separator").nextElementSibling).toBe(items()[2]);
+    await user.click(items()[3]);
+    expect(remove).toHaveBeenCalledOnce();
+  });
 });
 
 describe("MoreMenu placement", () => {
-  function place({ buttonTop, buttonBottom, tabBarTop, panelHeight }: Record<string, number>) {
+  function place(buttonTop: number, tabBarTop: number, panelHeight: number) {
     vi.stubGlobal("innerHeight", 844);
     const bar = document.createElement("nav");
     bar.className = "bottom-nav";
@@ -165,51 +191,43 @@ describe("MoreMenu placement", () => {
     bar.getBoundingClientRect = () => ({ top: tabBarTop }) as DOMRect;
     document.body.appendChild(bar);
     const rect = HTMLElement.prototype.getBoundingClientRect;
-    HTMLElement.prototype.getBoundingClientRect = function () {
-      return this.getAttribute("aria-haspopup")
-        ? ({ top: buttonTop, bottom: buttonBottom } as DOMRect)
-        : rect.call(this);
-    };
-    Object.defineProperty(HTMLElement.prototype, "scrollHeight", {
-      configurable: true,
-      get() {
+    const position = vi
+      .spyOn(HTMLElement.prototype, "getBoundingClientRect")
+      .mockImplementation(function (this: HTMLElement) {
+        return this.getAttribute("aria-haspopup")
+          ? ({ top: buttonTop, bottom: buttonTop + 44 } as DOMRect)
+          : rect.call(this);
+      });
+    const height = vi
+      .spyOn(HTMLElement.prototype, "scrollHeight", "get")
+      .mockImplementation(function (this: HTMLElement) {
         return this.getAttribute("role") === "menu" ? panelHeight : 0;
-      },
-    });
-    return () => {
+      });
+    onTestFinished(() => {
       bar.remove();
-      HTMLElement.prototype.getBoundingClientRect = rect;
-      delete (HTMLElement.prototype as { scrollHeight?: number }).scrollHeight;
+      position.mockRestore();
+      height.mockRestore();
       vi.unstubAllGlobals();
-    };
+    });
   }
 
-  it("opens downward when the whole menu fits above the tab bar", async () => {
-    const undo = place({ buttonTop: 100, buttonBottom: 144, tabBarTop: 788, panelHeight: 220 });
-    const { user } = setup();
-    await user.click(button());
-    expect(screen.getByRole("menu").className).not.toContain("up");
-    undo();
-  });
-
-  it("flips upward when the space below ends at the tab bar, not at the window edge", async () => {
-    // 748 + 44 = 792 > tab bar top: the window edge (844) would have left room, the tab bar does not.
-    const undo = place({ buttonTop: 704, buttonBottom: 748, tabBarTop: 788, panelHeight: 220 });
-    const { user } = setup();
-    await user.click(button());
-    const menu = screen.getByRole("menu");
-    expect(menu.className).toContain("up");
-    expect(menu.style.maxHeight).toBe("696px");
-    undo();
-  });
-
-  it("scrolls inside the available space when neither side fits", async () => {
-    const undo = place({ buttonTop: 200, buttonBottom: 244, tabBarTop: 400, panelHeight: 500 });
-    const { user } = setup();
-    await user.click(button());
-    const menu = screen.getByRole("menu");
-    expect(menu.className).toContain("up");
-    expect(menu.style.maxHeight).toBe("192px");
-    undo();
-  });
+  // Scenario, button top (44px tall), fixed tab bar top, panel height, opens up, max height.
+  it.each([
+    ["ample space below", 100, 788, 220, false, 636],
+    ["an exact fit below", 516, 788, 220, false, 220],
+    ["equal room on both sides", 210, 464, 400, false, 202],
+    ["a fixed bar in the way", 704, 788, 220, true, 696],
+    ["a long list that must scroll", 200, 400, 500, true, 192],
+    ["less than the minimum height", 100, 248, 300, false, 120],
+  ] as const)(
+    "sets the direction and height with %s",
+    async (_scenario, buttonTop, tabBarTop, height, up, max) => {
+      place(buttonTop, tabBarTop, height);
+      const { user } = setup();
+      await user.click(button());
+      const menu = screen.getByRole("menu");
+      expect(menu.classList.contains("up")).toBe(up);
+      expect(menu.style.maxHeight).toBe(`${max}px`);
+    },
+  );
 });
