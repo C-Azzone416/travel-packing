@@ -72,9 +72,25 @@ declare module "@masra91/framebriar/browser/queue" {
       options?: { now?: () => number; indexedDB?: IDBFactory; timeoutMs?: number },
     );
     readonly name: string;
+    /** Opens the queue's database, upgrading an older one first. The caller closes it. */
+    db(): Promise<IDBDatabase>;
     all(): Promise<{ report: NormalizedReport; blob: Blob | null }[]>;
     clear(): Promise<unknown>;
   }
+}
+
+declare module "@masra91/framebriar/browser/storage" {
+  /**
+   * One IndexedDB transaction. Resolves only once it has committed, with what `body` passed to `done`; rejects when it was aborted (so
+   * nothing in it happened) or when that cannot be told (code `storage-uncertain`).
+   */
+  export function transact<T>(
+    db: IDBDatabase,
+    stores: string | string[],
+    mode: IDBTransactionMode,
+    body: (tx: IDBTransaction, done: (value: T) => void, fail: (error: Error) => void) => void,
+    options?: { signal?: AbortSignal; timeoutMs?: number },
+  ): Promise<T>;
 }
 
 declare module "@masra91/framebriar/browser/durable-feedback" {
@@ -116,6 +132,8 @@ declare module "@masra91/framebriar/browser/durable-feedback" {
     };
     onReceipt?: (receipt: { id: string; gameId: string; status: string }) => void;
     onChange?: (status: OutboxStatus) => void;
+    /** Where the outbox hears `online` (the window unless given). It then also retries reports parked as `access-required`. */
+    events?: Pick<EventTarget, "addEventListener" | "removeEventListener">;
     /** Injected so the outbox lives in one database per account (#260). Without it the SDK names the database from the endpoint. */
     queue?: import("@masra91/framebriar/browser/queue").OfflineQueue;
     /** Injected so reports go through the app's own authenticated route instead of the SDK's HTTPS + Bearer transport (#260). */

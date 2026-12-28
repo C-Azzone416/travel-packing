@@ -2,8 +2,9 @@
 // provider named it with, so a test can see which account an outbox belongs to, and it lets a test push a status or a receipt.
 import { act } from "@testing-library/react";
 import { vi } from "vitest";
-import type { DurableFeedback, OutboxStatus } from "@masra91/framebriar/browser/durable-feedback";
+import type { OutboxStatus } from "@masra91/framebriar/browser/durable-feedback";
 import type { CreateOutbox, OutboxArguments } from "@/features/feedback/FeedbackAccess";
+import type { Outbox } from "@/features/feedback/outbox";
 
 export const OUTBOX_STATUS: OutboxStatus = {
   state: "available",
@@ -14,7 +15,7 @@ export const OUTBOX_STATUS: OutboxStatus = {
   retention: "until-delivered-or-cleared",
 };
 
-type Enqueue = DurableFeedback["enqueue"];
+type Enqueue = Outbox["enqueue"];
 
 export function createFakeOutbox(enqueue?: Enqueue) {
   let listener: ((status: OutboxStatus) => void) | undefined;
@@ -40,12 +41,14 @@ export function createFakeOutbox(enqueue?: Enqueue) {
     start: vi.fn(async () => undefined),
     resume: vi.fn(async () => undefined),
     stop: vi.fn(),
-    clear: vi.fn(async () => OUTBOX_STATUS),
+    clear: vi.fn<Outbox["clear"]>(async () => "deleted"),
+    finishDelete: vi.fn<Outbox["finishDelete"]>(async () => "deleted"),
+    deletePending: vi.fn<Outbox["deletePending"]>(async () => false),
   };
   const create: CreateOutbox = vi.fn(async (options: OutboxArguments) => {
     created.push(options);
     onReceipt = options.onReceipt;
-    return box as unknown as DurableFeedback;
+    return box as unknown as Outbox;
   });
   return {
     box,

@@ -10,6 +10,7 @@ import { createFakeService, type FakeService } from "./__fixtures__/fake-service
 import {
   AccountClosingError,
   accountGeneration,
+  enrollmentForUse,
   beginRedemption,
   commitRedemption,
   updateEnrollment,
@@ -129,7 +130,7 @@ describe("a fenced owner cannot write enrollment state", () => {
     await connect(service(), A);
     const [before] = await enrollments();
     await fence(A);
-    await service().markEnded(A, "revoked");
+    await service().markEnded(before!, "revoked");
     expect((await enrollments())[0]).toEqual(before);
   });
 
@@ -154,6 +155,7 @@ describe("a fenced owner cannot write enrollment state", () => {
 describe("the enrollment store refuses a fenced owner with a typed error", () => {
   it.each([
     ["accountGeneration", () => accountGeneration(db(), A)],
+    ["enrollmentForUse", () => enrollmentForUse(db(), A)],
     ["beginRedemption", () => beginRedemption(db(), A, GENERATION, new Date(now()), () => ATTEMPT)],
     [
       "commitRedemption",

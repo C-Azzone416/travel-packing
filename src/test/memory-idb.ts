@@ -10,6 +10,11 @@ type Record2 = { [key: string]: unknown };
 
 export function createMemoryIdb() {
   const dbs = new Map<string, Record>();
+  /**
+   * What this browser's storage refuses to do. A failed delete aborts its transaction, so every row is still there. "answer": a write
+   * is kept, but reported as failed.
+   */
+  const refuse = { clear: false, read: false, write: false, answer: false, deleteDatabase: false };
   const connection = (record: Record) => ({
     onversionchange: null as null | (() => void),
     objectStoreNames: { contains: (name: string) => record.stores.has(name) },
@@ -20,7 +25,11 @@ export function createMemoryIdb() {
     transaction(names: string | string[], mode: string) {
       let pending = 0;
       let finished = false;
-      const tx: Record2 & { oncomplete?: () => void; onabort?: () => void } = {
+      const tx: Record2 & {
+        oncomplete?: () => void;
+        onabort?: () => void;
+        onerror?: () => void;
+      } = {
         abort() {
           if (finished) return;
           finished = true;
@@ -41,14 +50,24 @@ export function createMemoryIdb() {
             }, 0);
             return req;
           };
+          /** A request that fails. It stays pending, so the transaction cannot complete; the caller aborts it. */
+          const failed = () => {
+            pending += 1;
+            setTimeout(() => tx.onerror?.(), 0);
+            return {};
+          };
           const write = () => {
             if (mode !== "readwrite") throw new Error("ReadOnlyError");
           };
           return {
             get: (key: unknown) => request(() => structuredClone(store.data.get(key))),
-            getAll: () => request(() => [...store.data.values()].map((v) => structuredClone(v))),
+            getAll: () =>
+              refuse.read
+                ? failed()
+                : request(() => [...store.data.values()].map((v) => structuredClone(v))),
             put: (value: unknown, key?: unknown) => {
               write();
+              if (refuse.write) return failed();
               return request(() => {
                 store.data.set(
                   store.keyPath ? keyOf(value, store.keyPath) : key,
@@ -62,7 +81,7 @@ export function createMemoryIdb() {
             },
             clear: () => {
               write();
-              return request(() => store.data.clear());
+              return refuse.clear ? failed() : request(() => store.data.clear());
             },
           };
         },
@@ -72,7 +91,8 @@ export function createMemoryIdb() {
         setTimeout(() => {
           if (finished || pending > 0) return;
           finished = true;
-          tx.oncomplete?.();
+          if (refuse.answer && mode === "readwrite") tx.onabort?.();
+          else tx.oncomplete?.();
         }, 0);
       }
       setTimeout(check, 0);
@@ -105,8 +125,9 @@ export function createMemoryIdb() {
       return req;
     },
     deleteDatabase(name: string) {
-      const req: { onsuccess?: () => void } = {};
+      const req: { onsuccess?: () => void; onerror?: () => void } = {};
       setTimeout(() => {
+        if (refuse.deleteDatabase) return req.onerror?.();
         dbs.delete(name);
         req.onsuccess?.();
       }, 0);
@@ -116,6 +137,7 @@ export function createMemoryIdb() {
   };
   return {
     factory: factory as unknown as IDBFactory,
+    refuse,
     names: () => [...dbs.keys()],
     /** Seeds a database exactly as an older SDK left it: version 1, a `reports` store only, rows with no enrollment reference. */
     seedVersion1(name: string, rows: { report: { id: string } }[]) {
@@ -128,6 +150,8 @@ export function createMemoryIdb() {
     rows(name: string) {
       return [...(dbs.get(name)?.stores.get("reports")?.data.values() ?? [])] as Record2[];
     },
+    /** The keys in the SDK's second store, where the app also keeps its "a delete was asked for" mark. */
+    notes: (name: string) => [...(dbs.get(name)?.stores.get("migrations")?.data.keys() ?? [])],
     version: (name: string) => dbs.get(name)?.version,
   };
 }
