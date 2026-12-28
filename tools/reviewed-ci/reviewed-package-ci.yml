@@ -110,6 +110,7 @@ jobs:
               npm run check:workflows
               npm run check:audit
               npm ci --prefix tools/vercel-cli --ignore-scripts
+              node tools/vercel-cli/harden.mjs
               tools/vercel-cli/node_modules/.bin/vercel --version
               npm run lint
               npm run typecheck ;;
