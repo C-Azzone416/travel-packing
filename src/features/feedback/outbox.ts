@@ -27,10 +27,13 @@ export interface Outbox extends Pick<
   DurableFeedback,
   "status" | "subscribe" | "enqueue" | "start" | "resume" | "stop"
 > {
-  /** Asks for everything now in the outbox to be deleted, and does it. Never rejects. */
-  clear(): Promise<DeleteOutcome>;
-  /** Finishes a delete asked for earlier, here or in another tab. With none open it deletes nothing. Never rejects. */
-  finishDelete(): Promise<DeleteOutcome>;
+  /** Asks for everything now in the outbox to be deleted, and does it. `stored` runs once the wish is stored. Never rejects. */
+  clear(stored?: () => void): Promise<DeleteOutcome>;
+  /**
+   * Finishes a delete asked for earlier, here or in another tab. With none stored it deletes nothing, and reports that are still here
+   * are then "failed" unless this tab knows the delete was stored (so it was finished, and they came later). Never rejects.
+   */
+  finishDelete(stored?: () => void): Promise<DeleteOutcome>;
   /** Whether a delete was asked for and has not happened. Rejects when the storage cannot be read. */
   deletePending(): Promise<boolean>;
 }
@@ -115,11 +118,12 @@ const isMarked = (queue: OfflineQueue) =>
 const askDelete = (queue: OfflineQueue) =>
   inQueue<void>(queue, "readwrite", (_reports, notes) => void notes.put(1, MARK));
 
-/** Removes the reports and the mark together. Without a mark somebody else has finished it: what is there now came later and stays. */
+/** Removes the reports and the mark together. Without a mark it touches nothing. Resolves whether there was one. */
 const deleteMarked = (queue: OfflineQueue) =>
-  inQueue<void>(queue, "readwrite", (reports, notes) => {
+  inQueue<boolean>(queue, "readwrite", (reports, notes, done) => {
     const mark = notes.get(MARK);
     mark.onsuccess = () => {
+      done(mark.result !== undefined);
       if (mark.result === undefined) return;
       reports.clear().onsuccess = () => void notes.delete(MARK);
     };
@@ -139,10 +143,14 @@ const lookInside = (queue: OfflineQueue) =>
     };
   });
 
-/** The delete itself, once the mark is there. It has the outbox to itself from the first read to the last write. */
+/**
+ * The delete itself. It has the outbox to itself from the first read to the last write. `known`: the mark is known to have been stored,
+ * so if it is gone the delete was finished. Otherwise a missing mark proves nothing while there are reports.
+ */
 async function finish(
   queue: OfflineQueue,
   outboxKey: string,
+  known: boolean,
   whenEmpty: () => Promise<unknown> = async () => undefined,
 ): Promise<DeleteOutcome> {
   try {
@@ -150,8 +158,9 @@ async function finish(
       outboxKey,
       "exclusive",
       async (): Promise<DeleteOutcome> => {
+        let removed = false;
         try {
-          await deleteMarked(queue);
+          removed = await deleteMarked(queue);
         } catch {
           // It may still have happened. The mark says: it went with the reports, or they are both still here.
           const now = await lookInside(queue);
@@ -160,6 +169,7 @@ async function finish(
         // Somebody else may have finished it before, and newer reports been saved since: those are left alone.
         const left = await lookInside(queue).catch(() => null);
         if (left?.ids.length === 0) await whenEmpty().catch(() => undefined);
+        else if (!removed && !known) return left ? "failed" : "unknown";
         return "deleted";
       },
       { waitMs: LOCK_WAIT_MS },
@@ -169,13 +179,19 @@ async function finish(
   }
 }
 
-async function askAndFinish(...[queue, ...rest]: Parameters<typeof finish>) {
+async function askAndFinish(
+  queue: OfflineQueue,
+  outboxKey: string,
+  stored: () => void = () => undefined,
+  whenEmpty?: () => Promise<unknown>,
+): Promise<DeleteOutcome> {
   try {
     await askDelete(queue);
   } catch {
     if (!(await isMarked(queue).catch(() => false))) return "failed";
   }
-  return finish(queue, ...rest);
+  stored();
+  return finish(queue, outboxKey, true, whenEmpty);
 }
 
 /** Wraps the app's transport for the SDK: one report at a time, under the lock, and only one that is still to be sent. */
@@ -200,20 +216,41 @@ export function guardedOutbox(
 ): Outbox {
   /** The SDK's own clear, only ever on an outbox that is empty already: it is what makes it publish the new count. */
   const publish = (): Promise<OutboxStatus> => box.clear();
+  /** This tab knows that the delete now open was stored. */
+  let known = false;
+  const pending = async () => {
+    const marked = await isMarked(queue);
+    known ||= marked;
+    return marked;
+  };
+  const settle = (outcome: DeleteOutcome) => {
+    if (outcome === "deleted") known = false;
+    return outcome;
+  };
   return {
     status: box.status,
     subscribe: box.subscribe,
-    start: box.start,
+    // Sending starts only with no delete open, so what this tab knew of an earlier one says nothing about the next.
+    start: () => {
+      known = false;
+      return box.start();
+    },
     resume: box.resume,
     stop: box.stop,
-    deletePending: () => isMarked(queue),
-    clear: async () => {
+    deletePending: pending,
+    clear: async (stored) => {
       box.stop();
-      return askAndFinish(queue, outboxKey, publish);
+      known = false;
+      const asked = () => {
+        known = true;
+        stored?.();
+      };
+      return settle(await askAndFinish(queue, outboxKey, asked, publish));
     },
-    finishDelete: async () => {
+    finishDelete: async (stored) => {
       box.stop();
-      return finish(queue, outboxKey, publish);
+      if (await pending().catch(() => false)) stored?.();
+      return settle(await finish(queue, outboxKey, known, publish));
     },
     enqueue: (options) =>
       holding(

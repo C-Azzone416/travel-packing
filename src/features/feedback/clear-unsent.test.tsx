@@ -13,7 +13,8 @@ import {
 import { deleteAsked, makeDue, openTab, pageEvent, queuedIds, settle } from "@/test/feedback-app";
 import { createMemoryIdb } from "@/test/memory-idb";
 import { clearLocalFeedbackAfterAccountClosure } from "./account-closure-cleanup";
-import { loadOutbox, type CreateOutbox } from "./FeedbackAccess";
+import { loadOutbox, type AccountChannel, type CreateOutbox } from "./FeedbackAccess";
+import { clearClosedOutbox } from "./outbox";
 
 vi.mock("next/navigation", () => ({ usePathname: () => "/trips" }));
 
@@ -41,9 +42,9 @@ function observedOutboxes() {
         seen.starts++;
         return real.start();
       },
-      clear: async () => {
+      clear: async (stored) => {
         seen.clears++;
-        const result = await real.clear();
+        const result = await real.clear(stored);
         await control.gate;
         return result;
       },
@@ -59,15 +60,16 @@ function observedOutboxes() {
 
 async function mount(
   server: FakeFeedbackServer = createFakeFeedbackServer({ status: "connected" }),
+  channel?: AccountChannel,
 ) {
   const outboxes = observedOutboxes();
-  const tab = await openTab({ server, idb, createOutbox: outboxes.create });
+  const tab = await openTab({ server, idb, channel, createOutbox: outboxes.create });
   return { ...tab, outboxes };
 }
 
 /** One report that could not be sent the first time and could be sent now. */
-async function withADueReport() {
-  const app = await mount();
+async function withADueReport(channel?: AccountChannel) {
+  const app = await mount(undefined, channel);
   app.server.failNext("reports", { kind: "network" });
   const id = await app.save();
   await waitFor(() => expect(app.api().outbox.waiting).toBe(1));
@@ -294,6 +296,87 @@ describe("a delete that fails before anything is committed", () => {
     await act(async () => void (outcome = await app.api().clearUnsent()));
     expect(outcome).toBe("deleted");
     expect(queuedIds(idb, OUTBOX_KEY_A)).toEqual([]);
+  });
+
+  it("a wish that was never stored is not done because a new report is saved: nothing is sent until a repeat deletes them", async () => {
+    const { app, id } = await withADueReport();
+    idb.refuse.write = true;
+    let outcome: unknown;
+    await act(async () => void (outcome = await app.api().clearUnsent()));
+    idb.refuse.write = false;
+    expect(outcome).toBe("failed");
+
+    expect((await app.trySave()).outcome).toEqual({ ok: false, reason: "unavailable" });
+    await nudge(app);
+    expect(app.server.count("reports")).toBe(1);
+    expect(app.api().deleteFailure).toBe("failed");
+    expect(queuedIds(idb, OUTBOX_KEY_A)).toEqual([id]);
+
+    await act(async () => void (outcome = await app.api().clearUnsent()));
+    expect(outcome).toBe("deleted");
+    const next = await app.save();
+    await waitFor(() => expect(app.server.delivered).toEqual([next]));
+  });
+
+  it("a delete another tab announced but never stored is not confirmed here while the reports remain", async () => {
+    const channel: AccountChannel = { postMessage: vi.fn(), close: vi.fn(), onmessage: null };
+    const { app, id } = await withADueReport(channel);
+    act(() => void channel.onmessage!({ data: `deleting ${OUTBOX_KEY_A}` } as MessageEvent));
+    expect(app.api().deleteFailure).toBe("unknown");
+    expect(deleteAsked(idb, OUTBOX_KEY_A)).toBe(false);
+
+    let outcome: unknown;
+    await act(async () => void (outcome = await app.api().clearUnsent()));
+    expect(outcome).toBe("failed");
+    await nudge(app);
+    expect(app.server.count("reports")).toBe(1);
+    expect(queuedIds(idb, OUTBOX_KEY_A)).toEqual([id]);
+    expect(channel.postMessage).not.toHaveBeenCalledWith(`deleted ${OUTBOX_KEY_A}`);
+
+    await act(async () => void (outcome = await app.api().clearUnsent()));
+    expect(outcome).toBe("deleted");
+    expect(queuedIds(idb, OUTBOX_KEY_A)).toEqual([]);
+  });
+
+  it("having seen one delete finished proves nothing about a later one that could not be stored", async () => {
+    const channel: AccountChannel = { postMessage: vi.fn(), close: vi.fn(), onmessage: null };
+    const hear = (what: string) =>
+      act(async () => void channel.onmessage!({ data: `${what} ${OUTBOX_KEY_A}` } as MessageEvent));
+    const { app } = await withADueReport(channel);
+    idb.refuse.clear = true;
+    await act(async () => void (await app.api().clearUnsent()));
+    expect(app.api().deleteFailure).toBe("kept");
+    // Another tab finishes it, and a report is saved since.
+    idb.refuse.clear = false;
+    expect(await clearClosedOutbox(idb.factory, OUTBOX_KEY_A)).toBe("deleted");
+    await hear("deleted");
+    app.server.failNext("reports", { kind: "network" });
+    const id = await app.save();
+    await waitFor(() => expect(app.server.count("reports")).toBe(2));
+    await settle();
+    // That tab is asked to delete again and cannot store it.
+    await hear("failed");
+    expect((await app.trySave()).outcome).toEqual({ ok: false, reason: "unavailable" });
+    await nudge(app);
+    expect(app.server.count("reports")).toBe(2);
+    expect(queuedIds(idb, OUTBOX_KEY_A)).toEqual([id]);
+  });
+
+  it("tells the other tabs of a delete only once the wish is stored", async () => {
+    const said: string[] = [];
+    const channel: AccountChannel = {
+      close: vi.fn(),
+      onmessage: null,
+      postMessage: (message) =>
+        void said.push(`${message.split(" ")[0]}, stored: ${deleteAsked(idb, OUTBOX_KEY_A)}`),
+    };
+    const { app } = await withADueReport(channel);
+    idb.refuse.write = true;
+    await act(async () => void (await app.api().clearUnsent()));
+    idb.refuse.write = false;
+    expect(said).toEqual(["failed, stored: false"]);
+    await act(async () => void (await app.api().clearUnsent()));
+    expect(said.slice(1)).toEqual(["deleting, stored: true", "deleted, stored: false"]);
   });
 
   it("at sign-out: the reports are deleted, not sent, the next time this account signs in here", async () => {

@@ -562,8 +562,8 @@ function EnabledFeedbackAccessProvider({
       if (!box) return Promise.resolve("unknown");
       entry.deleting ??= (async () => {
         entry.blocked = true;
-        tell(`deleting ${key}`);
-        const outcome = await box[how]();
+        // Told only once the wish is stored, so a tab that hears it can rely on finding it.
+        const outcome = await box[how](() => tell(`deleting ${key}`));
         entry.deleting = undefined;
         entry.blocked = outcome !== "deleted";
         setFailedDelete(outcome === "deleted" ? null : { key, is: outcome });
@@ -764,6 +764,8 @@ function EnabledFeedbackAccessProvider({
       if (!entry?.box) return { ok: false, reason: "unavailable" };
       const { key, box } = entry;
       try {
+        // A delete whose wish could not be stored cannot be finished, only asked for again, and that is the person's to do.
+        if (failedDeleteRef.current === "failed") return { ok: false, reason: "unavailable" };
         // A new report must not join ones that are still to be deleted: it would wait with them and go with them. Finish that first.
         if (entry.blocked || (await box.deletePending())) {
           const outcome = await deleteUnsent(entry, "finishDelete");

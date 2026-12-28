@@ -125,7 +125,7 @@ cannot leave the first account's reports for the second. A queued report is neve
   transaction that removes the reports. Just before a report is sent, under the lock, it must still be in the database with no mark
   there; otherwise, or if that cannot be read, it is not sent. While the mark is there no tab and no later page load sends or saves
   anything for that account, and the next page load, save or "Try deleting again" finishes the delete. Finishing it a second time
-  deletes nothing, so a report saved since is safe.
+  deletes nothing, so a report saved since is safe. Reports with no mark, in a tab that never saw one, do not count as deleted.
 
 A delete that did not succeed is never called one. Settings says the reports are still here, that it could not be confirmed (both: nothing
 is sent meanwhile), or, when the browser would not store even the mark, that they may still be sent. In that last case only the open pages
