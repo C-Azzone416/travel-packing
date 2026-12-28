@@ -24,6 +24,7 @@
     ["npm run check:audit"],
     [
       "npm ci --prefix tools/vercel-cli --ignore-scripts",
+      "node tools/vercel-cli/harden.mjs",
       "tools/vercel-cli/node_modules/.bin/vercel --version",
       "node --test tools/vercel-cli/compatibility.test.mjs"
     ],

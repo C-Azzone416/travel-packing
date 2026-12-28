@@ -117,7 +117,7 @@ it("keeps the account safe while the second native submit render is held and aft
   const order: string[] = [];
   outbox.box.clear.mockImplementation(async () => {
     order.push("clear");
-    return OUTBOX_STATUS;
+    return "deleted";
   });
   const signOut = vi.fn(async () => {
     order.push("signOut");

@@ -3,6 +3,7 @@
 // errors, and a report accepted only for a connected, signed-in account. Nothing here is a credential: it knows no token, and it
 // records only the route, the method and whether a report was accepted. It is a test double and never ships.
 
+import { FEEDBACK_OUTBOX_HEADER } from "@/lib/feedback-outbox-header";
 import type { DisconnectOutcome, EnrollmentState } from "@/features/feedback/enrollment-client";
 
 export type Route = "status" | "redeem" | "disconnect" | "reports";
@@ -58,6 +59,7 @@ export function createFakeFeedbackServer(initial: Partial<FakeFeedbackState> = {
   const failures = new Map<Route, Failure[]>();
   const calls: { route: Route; method: string }[] = [];
   const delivered: string[] = [];
+  const deliveries: { id: string; queuedBy: string | null; account: string | null }[] = [];
   const invitations: string[] = [];
 
   function routeOf(url: string): Route | null {
@@ -123,7 +125,10 @@ export function createFakeFeedbackServer(initial: Partial<FakeFeedbackState> = {
       state.hasRecord = undefined;
       return json(200, { v: 1, status: "not-connected", outcome, revoked: outcome === "ended" });
     }
-    // reports
+    // reports: only the signed-in account's own (the key it was queued under is this account's key now)
+    const queuedBy = new Headers(init.headers).get(FEEDBACK_OUTBOX_HEADER);
+    if (!queuedBy) return error(503, "CLIENT_OUTDATED");
+    if (queuedBy !== state.outboxKey) return error(409, "ACCOUNT_CHANGED");
     if (state.status !== "connected") {
       const code = {
         "not-connected": "NOT_CONNECTED",
@@ -140,6 +145,7 @@ export function createFakeFeedbackServer(initial: Partial<FakeFeedbackState> = {
       gameId: string;
     };
     delivered.push(report.id);
+    deliveries.push({ id: report.id, queuedBy, account: state.outboxKey });
     return json(200, { v: 1, id: report.id, gameId: report.gameId, status: "ready" });
   }
 
@@ -148,6 +154,8 @@ export function createFakeFeedbackServer(initial: Partial<FakeFeedbackState> = {
     fetch: handle as unknown as typeof fetch,
     calls,
     delivered,
+    /** Each accepted report with the account it was queued under and the account that was signed in. */
+    deliveries,
     invitations,
     count: (route: Route) => calls.filter((call) => call.route === route).length,
     failNext(route: Route, failure: Failure) {

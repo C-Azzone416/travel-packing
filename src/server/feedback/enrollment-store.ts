@@ -1,6 +1,7 @@
 // Database access for the Framebriar enrollment (#259). Rows hold only sealed credentials plus plain metadata (deadline, state).
 // Every write that changes an enrollment names the revision it read and loses cleanly if another instance wrote first, so two
-// phones, two server instances or a refresh racing a disconnect cannot corrupt the credential state.
+// phones, two server instances or a refresh racing a disconnect cannot corrupt the credential state. A revision starts again at 1
+// when an account disconnects and connects anew, so a write also names the sealed credential it read (never the same twice).
 
 import { and, eq, sql } from "drizzle-orm";
 import { REDEMPTION_WINDOW_MS } from "../../domain/redemption-window";
@@ -59,16 +60,41 @@ async function whileNotClosing<T>(
  * `AccountClosingError`, creating nothing, while the account's deletion is in progress.
  */
 export async function accountGeneration(db: Db, ownerId: string): Promise<string> {
+  return whileNotClosing(db, ownerId, (tx) => provisionedGeneration(tx, ownerId));
+}
+
+async function provisionedGeneration(tx: Db, ownerId: string): Promise<string> {
+  await tx.insert(schema.users).values({ id: ownerId }).onConflictDoNothing();
+  const [row] = await tx
+    .select({ generation: schema.users.generation })
+    .from(schema.users)
+    .where(eq(schema.users.id, ownerId));
+  if (!row) throw new Error("account row missing");
+  return row.generation;
+}
+
+/**
+ * The account's generation and its enrollment, read together under the owner lock and refused while the account is closing. A
+ * credential is only ever chosen from this pair, so it cannot belong to a different generation than the one that was checked.
+ */
+export async function enrollmentForUse(
+  db: Db,
+  ownerId: string,
+): Promise<{ generation: string; row: EnrollmentRow | null }> {
   return whileNotClosing(db, ownerId, async (tx) => {
-    await tx.insert(schema.users).values({ id: ownerId }).onConflictDoNothing();
-    const [row] = await tx
-      .select({ generation: schema.users.generation })
-      .from(schema.users)
-      .where(eq(schema.users.id, ownerId));
-    if (!row) throw new Error("account row missing");
-    return row.generation;
+    const generation = await provisionedGeneration(tx, ownerId);
+    return { generation, row: await loadEnrollment(tx, ownerId, generation) };
   });
 }
+
+/** Exactly the row that was read: not a later write to it, and not another enrollment that has taken its place. */
+const stillThatRow = (row: EnrollmentRow) =>
+  and(
+    eq(schema.framebriarEnrollments.ownerId, row.ownerId),
+    eq(schema.framebriarEnrollments.generation, row.generation),
+    eq(schema.framebriarEnrollments.revision, row.revision),
+    eq(schema.framebriarEnrollments.credentials, row.credentials),
+  );
 
 export async function loadEnrollment(
   db: Db,
@@ -88,7 +114,7 @@ export async function loadEnrollment(
 }
 
 /**
- * Replaces the sealed credentials and metadata when the row is still at `expectedRevision`. Returns the new revision, or null
+ * Replaces the sealed credentials and metadata when the row is still the one that was read. Returns the new revision, or null
  * when another writer got there first (the caller re-reads and decides).
  */
 export async function updateEnrollment(
@@ -104,29 +130,17 @@ export async function updateEnrollment(
         revision: sql`${schema.framebriarEnrollments.revision} + 1`,
         updatedAt: new Date(),
       })
-      .where(
-        and(
-          eq(schema.framebriarEnrollments.ownerId, row.ownerId),
-          eq(schema.framebriarEnrollments.generation, row.generation),
-          eq(schema.framebriarEnrollments.revision, row.revision),
-        ),
-      )
+      .where(stillThatRow(row))
       .returning({ revision: schema.framebriarEnrollments.revision });
     return updated[0]?.revision ?? null;
   });
 }
 
-/** Deletes the enrollment when it is still at the revision that was read. */
+/** Deletes the enrollment when it is still the one that was read. */
 export async function eraseEnrollment(db: Db, row: EnrollmentRow): Promise<boolean> {
   const erased = await db
     .delete(schema.framebriarEnrollments)
-    .where(
-      and(
-        eq(schema.framebriarEnrollments.ownerId, row.ownerId),
-        eq(schema.framebriarEnrollments.generation, row.generation),
-        eq(schema.framebriarEnrollments.revision, row.revision),
-      ),
-    )
+    .where(stillThatRow(row))
     .returning({ ownerId: schema.framebriarEnrollments.ownerId });
   return erased.length > 0;
 }

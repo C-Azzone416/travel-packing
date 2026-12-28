@@ -66,7 +66,8 @@ These steps belong to the owner of the Framebriar service and of this repository
   "Saved on this device" means the report is kept here and will go out when the device is online; "Received" means the developer's
   service has it. Reports waiting to send are kept on this device for your account across reloads, offline periods and even a disconnect.
   **Signing out deletes them** (they are never sent while signed out, and never shown to or sent by another account on the same
-  browser). Settings also has "Delete unsent reports".
+  browser). Settings also has "Delete unsent reports". If a delete fails or can't be confirmed, Settings says so and offers to try
+  again, and those reports are not sent in the meantime (Settings says it if the browser can't promise even that).
 - **When access ends:** a notice under the header says the access expired or needs a new invitation (the same notice, with a button
   to Settings, appears on every screen except Settings). Reports saved meanwhile stay on the device until a new invitation is added.
 - **Disconnect:** Settings, "Disconnect", then confirm. Feedback access for your account is ended on the service. If the service cannot be reached, nothing changes and it says so. Reports that have not been sent stay on the device.

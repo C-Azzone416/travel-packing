@@ -858,6 +858,24 @@ describe("checkDeployWorkflow: each rule fails when its line is broken", () => {
       /must not be installed with npm install or globally|exactly as reviewed/,
     ],
     [
+      "the CLI not hardened",
+      mutate("run: node tools/vercel-cli/harden.mjs", "run: true"),
+      /Vercel CLI hardening step must be exactly as reviewed/,
+    ],
+    [
+      "the hardening only checked, not applied",
+      mutate("tools/vercel-cli/harden.mjs\n", "tools/vercel-cli/harden.mjs || true\n"),
+      /Vercel CLI hardening step must be exactly as reviewed/,
+    ],
+    [
+      "the CLI hardened only after it is on the PATH",
+      mutate(
+        /( {6}- name: Harden the locked Vercel CLI\n[^\n]*\n\n)( {6}- name: Put the locked Vercel CLI on the PATH\n[^\n]*\n\n)/,
+        "$2$1",
+      ),
+      /order must be: install the locked Vercel CLI, harden it/,
+    ],
+    [
       "the PATH step pointing somewhere else",
       mutate("tools/vercel-cli/node_modules/.bin", "node_modules/.bin"),
       /Vercel CLI PATH step must be exactly as reviewed|order must be: install the locked Vercel CLI/,
@@ -1152,6 +1170,11 @@ describe("checkCiWorkflow", () => {
       "the locked Vercel CLI install dropped from the checks job",
       inJob("checks", "npm ci --prefix tools/vercel-cli --ignore-scripts", "true"),
       /locked Vercel CLI install check is missing/,
+    ],
+    [
+      "the locked Vercel CLI not hardened in the checks job",
+      inJob("checks", "node tools/vercel-cli/harden.mjs", "true"),
+      /locked Vercel CLI hardening check is missing/,
     ],
     [
       "the locked Vercel CLI never run",
@@ -1691,6 +1714,7 @@ describe("checkCiWorkflow", () => {
         "npx --yes vercel@latest --prod",
         "tools/vercel-cli/node_modules/.bin/vercel --version && vercel --prod",
         "node --test tools/vercel-cli/compatibility.test.mjs && vercel --prod",
+        "node tools/vercel-cli/harden.mjs && vercel --prod",
       ].map((command): [string, () => string, RegExp] => [
         `the command "${command}"`,
         () => inSteps(job, command),
