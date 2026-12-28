@@ -37,7 +37,7 @@ CI: a ready pull request into `develop` runs the full validation (checks, unit t
 installs, no secrets and no deploy; a draft runs the cheap checks only and stays red. A push to `develop` validates again, then
 deploys Preview. Details, including what these rules cannot protect against: [docs/ci.md](docs/ci.md).
 
-The lock patches transitive semver releases; the parse5 8.1.1 override fixes the jsdom HTML parser advisory within jsdom’s supported 8.x range. The separately locked deploy CLI, its overrides and how old tar code is kept out of it are documented in `tools/vercel-cli/README.md`.
+The lock patches transitive semver releases; the parse5 8.1.1 override fixes the jsdom HTML parser advisory within jsdom’s supported 8.x range. The separately locked deploy CLI, its overrides and how old bundled code is kept out of it are documented in `tools/vercel-cli/README.md`.
 
 Fresh clone check: `npm ci && npm run lint && npm run typecheck && npm run test:coverage && npm run build`.
 

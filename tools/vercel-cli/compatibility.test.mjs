@@ -20,6 +20,7 @@ import { tmpdir } from "node:os";
 import { dirname, join, relative, sep } from "node:path";
 import { createHash } from "node:crypto";
 import { createRequire } from "node:module";
+import { pathToFileURL } from "node:url";
 import { after, describe, test } from "node:test";
 import { EDITS, NATIVE_OFF, dist, harden } from "./harden.mjs";
 import { bundledPackages, installedFiles, inventoryFile, modules } from "./inventory.mjs";
@@ -214,13 +215,135 @@ test("the only node-tar installed is the reviewed 8.2.2: no other package, no co
   );
 });
 
-test("the builders and native CLI that carry an old tar are replaced by an inert Vercel package", () => {
-  for (const name of ["@vercel/container", "@vercel/go", ...NATIVE]) {
+// Every builder the CLI depends on except @vercel/next: the hardened CLI refuses them, so their code is not installed either.
+const BUILDERS = [
+  "backends",
+  "container",
+  "elysia",
+  "express",
+  "fastify",
+  "go",
+  "h3",
+  "hono",
+  "hydrogen",
+  "koa",
+  "nestjs",
+  "node",
+  "python",
+  "redwood",
+  "remix-builder",
+  "ruby",
+  "rust",
+  "static-build",
+].map((name) => `@vercel/${name}`);
+
+test("the native CLI and every builder but Next.js are replaced by an inert Vercel package", () => {
+  for (const name of [...BUILDERS, ...NATIVE]) {
     assert.equal(cli(`${name}/package.json`).name, "@vercel/error-utils", name);
   }
-  for (const name of ["@vercel/container", "@vercel/go"]) {
-    assert.equal(cli(name).build, undefined, name);
+  for (const name of BUILDERS) assert.equal(cli(name).build, undefined, name);
+  assert.equal(cli("@vercel/next/package.json").name, "@vercel/next");
+});
+
+test("`vercel dev` and CLI extensions are removed: loading them is an error, and only the command dispatcher names them", async () => {
+  const scripts = readdirSync(dist, { recursive: true }).filter((file) => file.endsWith(".js"));
+  for (const file of ["commands/dev/index.js", "chunks/exec-NMRO6DIZ.js"]) {
+    await assert.rejects(import(new URL(file, dist)), /was removed from this locked Vercel CLI/);
+    const name = file.split("/").slice(-2).join("/").replace("chunks/", "");
+    const users = scripts.filter((other) =>
+      readFileSync(new URL(other, dist), "utf8").includes(`/${name}"`),
+    );
+    assert.deepEqual(users, ["index.js"], file);
   }
+});
+
+// Libraries compiled into the CLI that harden.mjs replaces with fixed releases from this lockfile (fixed-libraries.mjs).
+const buildUtils = cli("@vercel/build-utils");
+
+test("the fixed releases are the locked ones and load from every package that now uses them", () => {
+  const { dependencies } = JSON.parse(
+    readFileSync(new URL("./package.json", import.meta.url), "utf8"),
+  );
+  const fixed = Object.entries(dependencies).filter(([name]) => name.startsWith("fixed-"));
+  assert.equal(fixed.length, 12);
+  for (const [name, spec] of fixed) {
+    const [, id, version] = /^npm:(.+)@(\d+\.\d+\.\d+)$/.exec(spec);
+    const installed = JSON.parse(readFileSync(join(modules, name, "package.json"), "utf8"));
+    assert.deepEqual([installed.name, installed.version], [id, version]);
+    for (const user of ["vercel", "@vercel/build-utils", "@vercel/next"])
+      assert.ok(createRequire(join(modules, user, "package.json"))(name), `${user}: ${name}`);
+  }
+});
+
+test("only Next.js constants are left of the bundled packages that had advisories", () => {
+  const old =
+    /^(?:ajv@6\.12|brace-expansion@(?:1\.1\.15|2\.1\.1)$|cross-spawn@|js-yaml@|minimatch@|path-to-regexp@6\.1|picomatch@4\.0\.1|semver@(?:5\.7\.2|6\.3\.1)$|smol-toml@|undici@)/;
+  assert.deepEqual(
+    Object.keys(bundledPackages()).filter((id) => old.test(id)),
+    [],
+  );
+  const adapter = readFileSync(join(modules, "@vercel/next/dist/adapter/index.js"), "utf8");
+  const next = adapter.matchAll(/^\/\/ \S*\/next@[^/]+\/node_modules\/next\/(\S+)$/gm);
+  assert.deepEqual([...next].map(([, file]) => file).sort(), [
+    "constants.js",
+    "dist/shared/lib/constants.js",
+    "dist/shared/lib/entry-constants.js",
+    "dist/shared/lib/modern-browserslist-target.js",
+  ]);
+});
+
+test("no script carries one of those libraries without a path label", () => {
+  // Text that is in every release of the library, and the installed packages that may hold it: the library itself.
+  const marks = {
+    YAMLException: /^(?:fixed-)?js-yaml(?:-[34])?$/,
+    "Invalid TOML document": /^(?:fixed-)?smol-toml$/,
+    $dataMetaSchema: /^fixed-ajv-6$/,
+    'constructor("$ZodError"': /^zod$/,
+    UND_ERR_INVALID_ARG: /^undici$/,
+    ERR_FR_TOO_MANY_REDIRECTS: /^$/,
+  };
+  for (const file of installedFiles().filter((name) => /\.[cm]?js$/.test(name))) {
+    const parts = relative(modules, file).split(/[\\/]/);
+    const at = parts.lastIndexOf("node_modules") + 1;
+    const owner = parts.slice(at, at + (parts[at].startsWith("@") ? 2 : 1)).join("/");
+    const text = readFileSync(file, "latin1");
+    for (const [mark, allowed] of Object.entries(marks))
+      if (!allowed.test(owner)) assert.ok(!text.includes(mark), `${mark} in ${parts.join("/")}`);
+  }
+});
+
+test("the CLI's YAML chunk and its config files work with the fixed js-yaml and the locked zod", async () => {
+  const yaml = await import(new URL("chunks/chunk-V6Y6UK6B.js", dist));
+  assert.deepEqual(yaml.load("packages: [a, 'b/*']"), { packages: ["a", "b/*"] });
+  assert.deepEqual(yaml.js_yaml_default.load(yaml.dump({ a: [1] })), { a: [1] });
+
+  const config = await import(pathToFileURL(join(modules, "@vercel/cli-config/dist/index.js")));
+  const folder = mkdtempSync(join(root, "config-"));
+  config.writeAuthConfig(folder, { token: "t", userId: "u", extra: 1 });
+  assert.deepEqual(config.readAuthConfig(folder), { token: "t", userId: "u", extra: 1 });
+  assert.throws(() => config.parseAuthConfig({ token: 1 }));
+  assert.throws(() => config.parseGlobalConfig({ credStorage: "x" }), /Invalid value for `credSt/);
+});
+
+test("build-utils reads YAML and TOML, matches globs and starts programs through the fixed releases", async () => {
+  const folder = mkdtempSync(join(root, "utils-"));
+  writeFileSync(join(folder, "a.yml"), "base: &b { x: 1 }\nuse: { <<: *b, y: [2, three] }\n");
+  writeFileSync(join(folder, "a.toml"), 'title = "t"\n[table]\nlist = [1, 2]\n');
+  assert.deepEqual(await buildUtils.readConfigFile(join(folder, "a.yml")), {
+    base: { x: 1 },
+    use: { x: 1, y: [2, "three"] },
+  });
+  assert.deepEqual(
+    JSON.parse(JSON.stringify(await buildUtils.readConfigFile(join(folder, "a.toml")))),
+    { title: "t", table: { list: [1, 2] } },
+  );
+  assert.deepEqual(Object.keys(await buildUtils.glob("*.{yml,toml}", folder)).sort(), [
+    "a.toml",
+    "a.yml",
+  ]);
+  const script = `require("node:fs").writeFileSync("ran.txt", process.argv[1])`;
+  await buildUtils.spawnAsync(process.execPath, ["-e", script, 'a "b" $c'], { cwd: folder });
+  assert.equal(readFileSync(join(folder, "ran.txt"), "utf8"), 'a "b" $c');
 });
 
 /** A gzipped archive shaped like the Node and Python downloads: one top folder, an executable and a chain of symlinks. */
