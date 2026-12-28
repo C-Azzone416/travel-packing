@@ -88,8 +88,10 @@ account redeem a new invitation.
 - **Fail closed**: an unreachable Framebriar, key ring or database is `UNCERTAIN`/`UNAVAILABLE`, never a guess. A 401 from Framebriar marks the
   enrollment `revoked`, a 403 `disabled`; the status route then says so and nothing more is sent.
 - **A queued report names its account.** The request's `x-feedback-outbox` header is the `outboxKey` the report was queued under. It must be
-  the signed-in account's own for its current generation, checked before any credential is read or refreshed and again on the
-  generation the token came from. Otherwise the answer is 409 `ACCOUNT_CHANGED` and nothing is sent or changed. With no header (a page
+  the signed-in account's own for its current generation, checked against the generation read in the same
+  transaction as the enrollment row, before that row is used or refreshed. Otherwise the answer is 409 `ACCOUNT_CHANGED` and nothing is
+  sent or changed. A late answer from Framebriar (a refresh, or a 401 or 403 for a report) changes only the exact row it was about, never
+  one that has replaced it. With no header (a page
   loaded before this check) it is 503 `CLIENT_OUTDATED`, which that page treats as "try again later", so its reports survive until a reload.
 - **The report proxy** talks to one fixed address (`FRAMEBRIAR_ENDPOINT` in `framebriar-client.ts`); no request field names a destination. It
   checks authentication, the trusted origin, a rate limit, the exact content type, and size **while reading**; the game, protocol version,

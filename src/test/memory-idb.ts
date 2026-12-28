@@ -10,8 +10,11 @@ type Record2 = { [key: string]: unknown };
 
 export function createMemoryIdb() {
   const dbs = new Map<string, Record>();
-  /** What this browser's storage refuses to do. A failed delete aborts its transaction, so every row is still there. */
-  const refuse = { clear: false, read: false, deleteDatabase: false };
+  /**
+   * What this browser's storage refuses to do. A failed delete aborts its transaction, so every row is still there. "answer": a write
+   * is kept, but reported as failed.
+   */
+  const refuse = { clear: false, read: false, write: false, answer: false, deleteDatabase: false };
   const connection = (record: Record) => ({
     onversionchange: null as null | (() => void),
     objectStoreNames: { contains: (name: string) => record.stores.has(name) },
@@ -64,6 +67,7 @@ export function createMemoryIdb() {
                 : request(() => [...store.data.values()].map((v) => structuredClone(v))),
             put: (value: unknown, key?: unknown) => {
               write();
+              if (refuse.write) return failed();
               return request(() => {
                 store.data.set(
                   store.keyPath ? keyOf(value, store.keyPath) : key,
@@ -87,7 +91,8 @@ export function createMemoryIdb() {
         setTimeout(() => {
           if (finished || pending > 0) return;
           finished = true;
-          tx.oncomplete?.();
+          if (refuse.answer && mode === "readwrite") tx.onabort?.();
+          else tx.oncomplete?.();
         }, 0);
       }
       setTimeout(check, 0);
@@ -145,6 +150,8 @@ export function createMemoryIdb() {
     rows(name: string) {
       return [...(dbs.get(name)?.stores.get("reports")?.data.values() ?? [])] as Record2[];
     },
+    /** The keys in the SDK's second store, where the app also keeps its "a delete was asked for" mark. */
+    notes: (name: string) => [...(dbs.get(name)?.stores.get("migrations")?.data.keys() ?? [])],
     version: (name: string) => dbs.get(name)?.version,
   };
 }

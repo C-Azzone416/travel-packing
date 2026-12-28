@@ -13,6 +13,7 @@ import {
   beginRedemption,
   clearRedemption,
   commitRedemption,
+  enrollmentForUse,
   eraseEnrollment,
   loadEnrollment,
   loadRedemption,
@@ -265,8 +266,8 @@ export function createEnrollmentService({
     };
   }
 
-  /** `generation` is the account generation whose stored credential the token came from. */
-  type AccessResult = { ok: true; token: string; generation: string } | Failure;
+  /** `enrollment` is the stored row the token came from, so what Framebriar says about the token is applied to that row only. */
+  type AccessResult = { ok: true; token: string; enrollment: EnrollmentRow } | Failure;
 
   /** The credentials from a row, re-sealed under the current key when it was sealed under an older one. */
   async function usable(
@@ -282,17 +283,29 @@ export function createEnrollmentService({
       credentials: sealed.sealed,
     });
     // Someone else wrote first: the caller's next read sees their row. Either way these credentials are still the live ones.
-    return { row: revision === null ? row : { ...row, ...sealed, revision }, credentials };
+    if (revision === null) return { row, credentials };
+    return {
+      row: { ...row, keyVersion: sealed.keyVersion, credentials: sealed.sealed, revision },
+      credentials,
+    };
   }
 
-  async function refreshOnce(ownerId: string, force: boolean, attempt = 0): Promise<AccessResult> {
+  /** `outboxKey`: the account (and generation) this is for, or null for whatever the owner's current generation is. */
+  async function refreshOnce(
+    ownerId: string,
+    outboxKey: string | null,
+    force: boolean,
+    attempt = 0,
+  ): Promise<AccessResult> {
     const ring = keys();
     if (!ring) return { ok: false, code: "UNAVAILABLE" };
-    let generation: string;
     let loaded: EnrollmentRow | null;
     try {
-      generation = await accountGeneration(db, ownerId);
-      loaded = await loadEnrollment(db, ownerId, generation);
+      const current = await enrollmentForUse(db, ownerId);
+      // Before the row is looked at: nothing of this account's is opened, refreshed or written for a report that is not its own.
+      if (outboxKey !== null && outboxKeyFor(ownerId, current.generation) !== outboxKey)
+        return { ok: false, code: "ACCOUNT_CHANGED" };
+      loaded = current.row;
     } catch (error) {
       return dbFailure(error);
     }
@@ -311,7 +324,7 @@ export function createEnrollmentService({
     if (!current) return { ok: false, code: "NEEDS_RECONNECT" };
     const { row, credentials } = current;
     if (!force && credentials.access && credentials.access.expiresAt - now() > REFRESH_MARGIN_MS)
-      return { ok: true, token: credentials.access.token, generation };
+      return { ok: true, token: credentials.access.token, enrollment: row };
 
     const wait = (coolingDown.get(ownerId) ?? 0) - now();
     if (wait > 0)
@@ -337,58 +350,58 @@ export function createEnrollmentService({
     }
 
     const grant = outcome.value;
+    // While the write is lost this stays the row that was read, which no longer exists: nothing can be applied to it by mistake.
+    let enrollment = row;
     try {
       const sealed = seal(ring, context(row), JSON.stringify(grantCredentials(grant)));
-      const revision = await updateEnrollment(db, row, {
+      const change = {
         keyVersion: sealed.keyVersion,
         credentials: sealed.sealed,
         expiresAt: new Date(grant.refreshExpiresAt),
-      });
+      };
+      const revision = await updateEnrollment(db, row, change);
+      if (revision !== null) enrollment = { ...row, ...change, revision };
       // Another writer won (a refresh on another instance, a disconnect): this token is still valid for this one request, but
       // the stored row is theirs. If it was a refresh, the next call reuses theirs; if it was an erase, this call must not
       // outlive it, so re-check once.
-      if (revision === null && attempt === 0) return refreshOnce(ownerId, false, 1);
+      if (revision === null && attempt === 0) return refreshOnce(ownerId, outboxKey, false, 1);
     } catch (error) {
       return dbFailure(error);
     }
-    return { ok: true, token: grant.accessToken, generation };
+    return { ok: true, token: grant.accessToken, enrollment };
   }
 
-  /** A valid access token for this account's enrollment, refreshing it at most once at a time per account. */
-  function accessToken(ownerId: string, force = false): Promise<AccessResult> {
-    const running = refreshing.get(ownerId);
+  /** One refresh at a time per account and generation; requests for another generation never share its result. */
+  function sharedToken(
+    ownerId: string,
+    outboxKey: string | null,
+    force: boolean,
+  ): Promise<AccessResult> {
+    const key = `${ownerId}\n${outboxKey ?? ""}`;
+    const running = refreshing.get(key);
     if (running) return running;
-    const started = refreshOnce(ownerId, force).finally(() => refreshing.delete(ownerId));
-    refreshing.set(ownerId, started);
+    const started = refreshOnce(ownerId, outboxKey, force).finally(() => refreshing.delete(key));
+    refreshing.set(key, started);
     return started;
   }
 
+  /** A valid access token for this account's enrollment, refreshing it at most once at a time per account. */
+  const accessToken = (ownerId: string, force = false) => sharedToken(ownerId, null, force);
+
   /**
    * The access token for a queued report, only when `outboxKey` (the key the report was queued under) is this account's own, in its
-   * current generation. The check comes before any credential is read. It is repeated on the generation the token really came from,
-   * because the account can be closed and made again between the two reads, and a shared refresh may have started before either.
+   * current generation. That is decided in the same transaction that picks the credential.
    */
-  async function accessTokenFor(
-    ownerId: string,
-    outboxKey: string,
-    force = false,
-  ): Promise<AccessResult> {
-    const changed: Failure = { ok: false, code: "ACCOUNT_CHANGED" };
-    try {
-      if (outboxKeyFor(ownerId, await accountGeneration(db, ownerId)) !== outboxKey) return changed;
-    } catch (error) {
-      return dbFailure(error);
-    }
-    const access = await accessToken(ownerId, force);
-    return access.ok && outboxKeyFor(ownerId, access.generation) !== outboxKey ? changed : access;
-  }
+  const accessTokenFor = (ownerId: string, outboxKey: string, force = false) =>
+    sharedToken(ownerId, outboxKey, force);
 
-  /** Marks the enrollment ended after Framebriar refused an upload with the access token (it was revoked or switched off). */
-  async function markEnded(ownerId: string, state: "revoked" | "disabled"): Promise<void> {
+  /**
+   * Marks the enrollment ended after Framebriar refused an upload with its access token (it was revoked or switched off). Only the
+   * row that token came from: an answer that arrives late says nothing about an enrollment made, or refreshed, since.
+   */
+  async function markEnded(enrollment: EnrollmentRow, state: "revoked" | "disabled") {
     try {
-      const generation = await accountGeneration(db, ownerId);
-      const row = await loadEnrollment(db, ownerId, generation);
-      if (row && row.state === "active") await updateEnrollment(db, row, { state });
+      if (enrollment.state === "active") await updateEnrollment(db, enrollment, { state });
     } catch {
       // The next status read shows whatever the database holds; nothing else to do here.
     }

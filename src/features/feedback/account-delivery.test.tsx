@@ -9,8 +9,12 @@ import { createFakeFeedbackServer, OUTBOX_KEY_A, OUTBOX_KEY_B } from "@/test/fak
 import { makeDue, openTab, pageEvent, queuedIds, settle } from "@/test/feedback-app";
 import { createMemoryIdb } from "@/test/memory-idb";
 import { accountDatabaseName } from "./account-scope";
-import { ACCOUNT_ENDING_MS, type AccountChannel } from "./FeedbackAccess";
-import { unmarkDelete } from "./unsent-delete";
+import {
+  ACCOUNT_ENDING_MS,
+  LOOK_AGAIN_MAX_MS,
+  LOOK_AGAIN_MS,
+  type AccountChannel,
+} from "./FeedbackAccess";
 
 vi.mock("next/navigation", () => ({ usePathname: () => "/trips" }));
 
@@ -24,7 +28,6 @@ beforeEach(() => {
 afterEach(() => {
   vi.useRealTimers();
   vi.unstubAllGlobals();
-  unmarkDelete(OUTBOX_KEY_A);
 });
 
 /** A `fetch` whose status answers can be held back, to look at what happens while it is not known who is signed in. */
@@ -212,6 +215,38 @@ describe("reconnect", () => {
     await act(async () => void (await vi.advanceTimersByTimeAsync(20_000)));
     expect(server.count("reports")).toBe(1);
     await act(async () => void (await vi.advanceTimersByTimeAsync(15_000)));
+    await waitFor(() => expect(server.delivered).toEqual([tab.id]));
+  });
+});
+
+describe("an answer that cannot name the account", () => {
+  it("keeps the queue open but stopped, asks again more and more slowly, and then delivers", async () => {
+    let nameless = false;
+    const fetchImpl = (async (input: string, init?: RequestInit) => {
+      const response = await server.fetch(input, init);
+      if (!nameless || input.includes("reports")) return response;
+      const body = { ...(await response.json()), status: "unavailable", outboxKey: null };
+      return Response.json(body);
+    }) as unknown as typeof fetch;
+    const tab = await tabWithADueReport({ fetchImpl });
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    nameless = true;
+    await pageEvent("pageshow");
+    await waitFor(() => expect(tab.api().status?.canCapture).toBe(false));
+    const pass = (ms: number) => act(async () => void (await vi.advanceTimersByTimeAsync(ms)));
+    const asked = server.count("status");
+    expect(tab.api().scopeKey).toBe(OUTBOX_KEY_A);
+    await pass(LOOK_AGAIN_MS + 1000);
+    expect(server.count("status")).toBe(asked + 1);
+    await pass(LOOK_AGAIN_MS + 1000); // the second wait is twice as long
+    expect(server.count("status")).toBe(asked + 1);
+    await pass(LOOK_AGAIN_MS);
+    expect(server.count("status")).toBe(asked + 2);
+    expect(server.count("reports")).toBe(1);
+    expect(queuedIds(idb, OUTBOX_KEY_A)).toEqual([tab.id]);
+
+    nameless = false;
+    await pass(LOOK_AGAIN_MAX_MS);
     await waitFor(() => expect(server.delivered).toEqual([tab.id]));
   });
 });

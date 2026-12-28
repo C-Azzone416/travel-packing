@@ -41,7 +41,7 @@ const BLOCKED = {
 };
 
 const NOT_DELETED = {
-  text: "Unsent feedback you deleted may still be on this device. It won’t be sent.",
+  text: "Unsent feedback you asked to delete may still be on this device.",
   action: "Try again",
 };
 

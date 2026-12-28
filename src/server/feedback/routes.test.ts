@@ -87,6 +87,14 @@ function routesFor(
   });
 }
 
+const serviceFor = () =>
+  createEnrollmentService({
+    db: ctx.db as unknown as Db,
+    client: createFramebriarClient({ fetchImpl: fake.fetch, now: () => clock }),
+    keys: () => parseKeyRing(JSON.stringify({ current: "k1", keys: { k1: KEY } })),
+    now: () => clock,
+  });
+
 const signIn = (who = OWNER) => auth.signInWithPassword(who.email, who.password);
 const url = (path: string) => `${PREVIEW}/api/feedback/${path}`;
 const post = (path: string, body: unknown, headers: Record<string, string> = {}) =>
@@ -524,13 +532,17 @@ describe("enrollment routes", () => {
   it("a missing key ring makes every enrollment route unavailable (and the status says so), with no network call", async () => {
     const routes = routesFor({ VERCEL_ENV: "preview" }, "");
     await signIn();
+    // The report is this account's own, so the answer below is about the missing ring and nothing else.
+    outboxKey = await ownOutboxKey();
     expect(await body(await routes.status(get("enrollment")))).toMatchObject({
       status: "unavailable",
     });
     expect(
       (await routes.redeem(post("enrollment/redeem", { invitation: "A".repeat(43) }))).status,
     ).toBe(503);
-    expect((await routes.reports(reportRequest(reportFor(null), null))).status).toBe(503);
+    const report = await routes.reports(reportRequest(reportFor(null), null));
+    expect(report.status).toBe(503);
+    expect(await body(report)).toEqual({ v: 1, error: "UNAVAILABLE" });
     expect(fake.urls()).toEqual([]);
   });
 
@@ -621,6 +633,43 @@ describe("a queued report belongs to the account that queued it", () => {
     expect(await body(response)).toEqual({ v: 1, error: "ACCOUNT_CHANGED" });
     expect(fake.delivered()).toEqual([]);
   });
+
+  it.each([401, 403] as const)(
+    "a late %s about an old connection does not end the one made since, though both are at the same revision",
+    async (status) => {
+      const { routes } = await connected();
+      const [old] = await (ctx.db as unknown as Db).select().from(schema.framebriarEnrollments);
+      const reconnecting = createFeedbackRoutes({
+        getAuth: async () => ({ provider: auth, allowlist: parseAllowlist(OWNER.email) }),
+        getService: async () => serviceFor(),
+        client: {
+          ...createFramebriarClient({ fetchImpl: fake.fetch, now: () => clock }),
+          // While Framebriar is answering about the old connection, the person disconnects and connects again.
+          submitReport: async () => {
+            await routes.disconnect(post("enrollment/disconnect", {}));
+            await connected(routes);
+            return { kind: "rejected" as const, status: 403 };
+          },
+        },
+        env: { VERCEL_ENV: "preview" },
+        now: () => clock,
+      });
+      if (status === 401) {
+        // Directly: the route retries a 401 with the current connection first.
+        const access = await serviceFor().accessTokenFor(OWNER.userId, outboxKey);
+        if (!access.ok) throw new Error("no token");
+        await routes.disconnect(post("enrollment/disconnect", {}));
+        await connected(routes);
+        await serviceFor().markEnded(access.enrollment, "revoked");
+      } else await reconnecting.reports(reportRequest(reportFor(null), null));
+      const [now] = await (ctx.db as unknown as Db).select().from(schema.framebriarEnrollments);
+      expect(now).toMatchObject({ state: "active", revision: old!.revision });
+      expect(now!.credentials).not.toBe(old!.credentials);
+      expect(await body(await routes.status(get("enrollment")))).toMatchObject({
+        status: "connected",
+      });
+    },
+  );
 
   it("is refused when it does not say who queued it, with an answer an older page retries", async () => {
     const { routes } = await connected();
@@ -879,7 +928,7 @@ describe("the report proxy", () => {
           accessTokenFor: async () => ({
             ok: true as const,
             token: "t".repeat(32),
-            generation: "g",
+            enrollment: {},
           }),
         }) as never,
       client: forged,

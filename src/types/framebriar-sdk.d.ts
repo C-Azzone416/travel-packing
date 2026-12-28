@@ -72,9 +72,25 @@ declare module "@masra91/framebriar/browser/queue" {
       options?: { now?: () => number; indexedDB?: IDBFactory; timeoutMs?: number },
     );
     readonly name: string;
+    /** Opens the queue's database, upgrading an older one first. The caller closes it. */
+    db(): Promise<IDBDatabase>;
     all(): Promise<{ report: NormalizedReport; blob: Blob | null }[]>;
     clear(): Promise<unknown>;
   }
+}
+
+declare module "@masra91/framebriar/browser/storage" {
+  /**
+   * One IndexedDB transaction. Resolves only once it has committed, with what `body` passed to `done`; rejects when it was aborted (so
+   * nothing in it happened) or when that cannot be told (code `storage-uncertain`).
+   */
+  export function transact<T>(
+    db: IDBDatabase,
+    stores: string | string[],
+    mode: IDBTransactionMode,
+    body: (tx: IDBTransaction, done: (value: T) => void, fail: (error: Error) => void) => void,
+    options?: { signal?: AbortSignal; timeoutMs?: number },
+  ): Promise<T>;
 }
 
 declare module "@masra91/framebriar/browser/durable-feedback" {
@@ -103,9 +119,7 @@ declare module "@masra91/framebriar/browser/durable-feedback" {
     start(): Promise<void>;
     resume(): Promise<void>;
     stop(): void;
-    /** Resolves only after the delete is committed. A rejection means the reports may all still be there. */
     clear(): Promise<OutboxStatus>;
-    readonly storage: import("@masra91/framebriar/browser/queue").OfflineQueue;
   }
   export function createDurableFeedback(options: {
     gameId: string;

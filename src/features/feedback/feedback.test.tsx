@@ -17,7 +17,6 @@ import { FeedbackTabHarness as FeedbackButton } from "@/test/feedback-tab";
 import { FeedbackNotice } from "./FeedbackNotice";
 import { disconnectText } from "./disconnect-copy";
 import { connectFailureText, expiryText, FeedbackSettings } from "./FeedbackSettings";
-import { unmarkDelete } from "./unsent-delete";
 
 let pathname = "/";
 vi.mock("next/navigation", () => ({ usePathname: () => pathname }));
@@ -74,7 +73,6 @@ beforeEach(() => {
 });
 afterEach(() => {
   vi.restoreAllMocks();
-  unmarkDelete(OUTBOX_KEY_A);
 });
 
 describe("feedbackBuildSha", () => {
@@ -648,14 +646,19 @@ describe("Settings section: disconnect and unsent reports", () => {
   });
 
   it.each([
-    ["kept", async () => [{}], /couldn’t be deleted\. They’re still on this device, and they won’t be sent/],
-    ["unknown", async () => Promise.reject(new Error("no")), /couldn’t confirm that .* deleted/],
+    [
+      "kept",
+      /couldn’t be deleted\. They’re still on this device, and they won’t be sent/,
+      "finishDelete",
+    ],
+    ["unknown", /couldn’t confirm that .* deleted.* won’t be sent/, "finishDelete"],
+    // Nothing recorded the wish, so nothing is promised and the repeat has to ask again.
+    ["failed", /couldn’t be deleted, because .* may still be sent/, "clear"],
   ] as const)(
     "a delete that fails (%s) never claims success, and stays on screen until a repeat works",
-    async (_name, all, text) => {
+    async (outcome, text, repeat) => {
       const h = harness(connectedState);
-      Object.assign(h.outbox.box, { storage: { all } });
-      h.outbox.box.clear.mockRejectedValueOnce(new Error("aborted"));
+      h.outbox.box.clear.mockResolvedValueOnce(outcome);
       mount(
         h,
         <>
@@ -672,12 +675,16 @@ describe("Settings section: disconnect and unsent reports", () => {
       expect(alert.closest("[role=alert]")).not.toBeNull();
       expect(screen.queryByText("Unsent reports deleted from this device.")).toBeNull();
       expect(screen.queryByText(/waiting to send/)).toBeNull();
-      expect(document.querySelector(".feedback-notice")?.textContent).toMatch(/won’t be sent/);
+      expect(document.querySelector(".feedback-notice")?.textContent).toMatch(
+        /asked to delete may still be on this device/,
+      );
+      h.outbox.box.clear.mockClear();
 
       await user.click(screen.getByRole("button", { name: "Try deleting again" }));
       expect(await screen.findByText("Unsent reports deleted from this device.")).toBeTruthy();
       expect(screen.queryByText(text)).toBeNull();
       expect(screen.queryByRole("button", { name: "Try deleting again" })).toBeNull();
+      expect(h.outbox.box[repeat]).toHaveBeenCalledTimes(1);
     },
   );
 

@@ -251,9 +251,12 @@ export function createFeedbackRoutes(deps: RouteDeps) {
       const parsed = await parseReportRequest(request);
       if (typeof parsed === "string") return failure(parsed);
 
+      /** Ends the enrollment whose token was last refused, and no other. */
+      let end: (state: "revoked" | "disabled") => Promise<void> = async () => undefined;
       const submit = async (force: boolean) => {
         const access = await service.accessTokenFor(ownerId, outboxKey, force);
         if (!access.ok) return access;
+        end = (state) => service.markEnded(access.enrollment, state);
         return deps.client.submitReport({
           accessToken: access.token,
           reportId: parsed.id,
@@ -272,7 +275,7 @@ export function createFeedbackRoutes(deps: RouteDeps) {
       if (outcome.kind === "uncertain") return failure("UNCERTAIN");
       if (outcome.kind === "rejected") {
         if (outcome.status === 401 || outcome.status === 403) {
-          await service.markEnded(ownerId, outcome.status === 401 ? "revoked" : "disabled");
+          await end(outcome.status === 401 ? "revoked" : "disabled");
           return failure(outcome.status === 401 ? "REVOKED" : "DISABLED");
         }
         if (outcome.status === 429) return failure("RATE_LIMITED", outcome.retryAfterSeconds);

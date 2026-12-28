@@ -306,7 +306,7 @@ describe("sign-out", () => {
     await waitFor(() => expect(a.box.start).toHaveBeenCalled());
     a.box.clear.mockImplementation(async () => {
       order.push("cleared");
-      return (await import("@/test/fake-outbox")).OUTBOX_STATUS;
+      return "deleted";
     });
     const calls = server.calls.length;
 
@@ -400,7 +400,7 @@ describe("Settings sign-out clears the same way as the nav (#327)", () => {
     await waitFor(() => expect(a.box.start).toHaveBeenCalled());
     a.box.clear.mockImplementation(async () => {
       order.push("cleared");
-      return (await import("@/test/fake-outbox")).OUTBOX_STATUS;
+      return "deleted";
     });
 
     await userEvent.setup().click(screen.getByRole("button", { name: "Sign out" }));

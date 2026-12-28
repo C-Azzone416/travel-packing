@@ -8,7 +8,7 @@ import { useToast } from "@/components/ui/Toast";
 import { disconnectText, isDisconnectSuccess } from "./disconnect-copy";
 import { unsentCount, useFeedbackAccess, type ConnectResult } from "./FeedbackAccess";
 import type { FeedbackStatus } from "./status";
-import type { DeleteFailure } from "./unsent-delete";
+import type { DeleteFailure } from "./outbox";
 
 const DATE = new Intl.DateTimeFormat("en-US", { month: "short", day: "numeric", year: "numeric" });
 
@@ -72,11 +72,13 @@ export function connectionBadge(
   return key ? { tone: "remaining", label: BADGE[key] } : null;
 }
 
-/** What is true when unsent reports could not be deleted. Neither claims they are gone; both hold until a repeat succeeds. */
+/** What is true when unsent reports could not be deleted. None claims they are gone, and only the first two can promise they stay here. */
 export const DELETE_FAILURE_TEXT: Record<DeleteFailure, string> = {
   kept: "Your unsent reports couldn’t be deleted. They’re still on this device, and they won’t be sent. Try deleting them again.",
   unknown:
     "We couldn’t confirm that your unsent reports were deleted. They may still be on this device, and they won’t be sent. Try deleting them again.",
+  failed:
+    "Your unsent reports couldn’t be deleted, because this browser wouldn’t store the change. They’re still on this device and may still be sent. Try deleting them again.",
 };
 
 export const plural = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
@@ -92,16 +94,8 @@ export function expiryText(expiresAt: string | null): string | null {
 // account and lives on the server, so connecting once works on every device. The invitation lives only in the field until Connect
 // is pressed (then it is cleared) and in the request; nothing here stores or logs it.
 export function FeedbackSettings() {
-  const {
-    available,
-    status,
-    outbox,
-    deleteFailure,
-    connect,
-    disconnect,
-    clearUnsent,
-    openReport,
-  } = useFeedbackAccess();
+  const { available, status, outbox, deleteFailure, connect, disconnect, clearUnsent, openReport } =
+    useFeedbackAccess();
   const toast = useToast();
   const fieldId = useId();
   const helpId = useId();

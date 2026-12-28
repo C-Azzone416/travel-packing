@@ -494,27 +494,58 @@ describe("two accounts, two devices, a cleared browser", () => {
     expect(await svc.accessTokenFor(B, keyB)).toMatchObject({ ok: true });
   });
 
-  it("does not hand over the new account's token when the account is closed and made again during the check", async () => {
+  it("opens, refreshes and writes nothing of the account made since, whenever the old one is replaced", async () => {
+    const replace = async () => {
+      await db().delete(schema.users).where(eq(schema.users.id, A));
+      await connect(service());
+    };
+    // Before the credential is picked (the first transaction), and while the old one is being refreshed (before the second).
+    for (const [when, refreshes] of [
+      [1, 0],
+      [2, 1],
+    ] as const) {
+      const svc = service();
+      await connect(svc);
+      const key = (await svc.status(A)).outboxKey!;
+      clock += 59 * 60_000; // the cached token is spent, so picking a credential would refresh it
+      const before = fake.count("refresh");
+      let replacement: unknown;
+      const racing = createEnrollmentService({
+        db: intercepting(
+          db(),
+          () => undefined,
+          async (nth) => {
+            if (nth !== when) return;
+            await replace();
+            clock += 59 * 60_000;
+            [replacement] = await rows();
+          },
+        ),
+        client: createFramebriarClient({ fetchImpl: fake.fetch, now }),
+        keys: () => ring,
+        now,
+      });
+      for (const force of [true, false])
+        expect(await racing.accessTokenFor(A, key, force)).toEqual({
+          ok: false,
+          code: "ACCOUNT_CHANGED",
+        });
+      expect(fake.count("refresh") - before).toBe(refreshes);
+      expect(await rows()).toEqual([replacement]);
+      await db().delete(schema.users).where(eq(schema.users.id, A));
+    }
+  });
+
+  it("picks no credential once the account's deletion has started", async () => {
     const svc = service();
     await connect(svc);
     const key = (await svc.status(A)).outboxKey!;
-    const racing = createEnrollmentService({
-      // The first transaction is the check and the second reads the generation the credential is chosen by.
-      db: intercepting(
-        db(),
-        () => undefined,
-        async (nth) => {
-          if (nth !== 2) return;
-          await db().delete(schema.users).where(eq(schema.users.id, A));
-          await connect(svc);
-        },
-      ),
-      client: createFramebriarClient({ fetchImpl: fake.fetch, now }),
-      keys: () => ring,
-      now,
-    });
-    expect(await racing.accessTokenFor(A, key)).toEqual({ ok: false, code: "ACCOUNT_CHANGED" });
-    expect((await svc.status(A)).outboxKey).not.toBe(key);
+    await db()
+      .insert(schema.accountDeletions)
+      .values({ userId: A, identityCreatedAt: new Date(clock), setupEmailDigest: "c".repeat(64) });
+    const before = fake.urls().length;
+    expect(await svc.accessTokenFor(A, key)).toEqual({ ok: false, code: "ACCOUNT_CLOSING" });
+    expect(fake.urls()).toHaveLength(before);
   });
 
   it("a second device or a cleared browser (a new session, a new server instance) sees the same enrollment with no new invitation", async () => {

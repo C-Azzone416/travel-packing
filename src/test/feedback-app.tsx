@@ -21,6 +21,8 @@ export async function openTab(options: {
   createOutbox?: CreateOutbox;
   channel?: AccountChannel | null;
   fetchImpl?: typeof fetch;
+  /** False returns the page as it starts, before it has heard who is signed in. */
+  ready?: boolean;
 }) {
   const { server, idb } = options;
   let api!: ReturnType<typeof useFeedbackAccess>;
@@ -39,8 +41,10 @@ export async function openTab(options: {
       <Probe />
     </FeedbackAccessProvider>,
   );
-  await waitFor(() => expect(api.status?.canCapture).toBe(true));
-  await waitFor(() => expect(api.outbox.state).toBe("available"));
+  if (options.ready !== false) {
+    await waitFor(() => expect(api.status?.canCapture).toBe(true));
+    await waitFor(() => expect(api.outbox.state).toBe("available"));
+  }
   const trySave = async () => {
     const prepared = await api.prepareReport({
       notes: "kept",
@@ -71,6 +75,10 @@ export type OpenTab = Awaited<ReturnType<typeof openTab>>;
 /** The ids of the reports this browser holds for an account. */
 export const queuedIds = (idb: MemoryIdb, outboxKey: string) =>
   idb.rows(accountDatabaseName(outboxKey)).map((row) => (row.report as { id: string }).id);
+
+/** Whether this browser still remembers that the account's unsent reports are to be deleted. */
+export const deleteAsked = (idb: MemoryIdb, outboxKey: string) =>
+  idb.notes(accountDatabaseName(outboxKey)).length > 0;
 
 /** Ends every retry delay, so a report that is still not sent was held back and not merely waiting its turn. */
 export function makeDue(idb: MemoryIdb, outboxKey: string) {

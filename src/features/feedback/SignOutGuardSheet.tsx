@@ -139,7 +139,7 @@ export function SignOutGuardSheet({ open, onStay, signOutNow }: SignOutGuardShee
         {!showSend && !allSent ? (
           <p className="tiny muted">
             {deleting
-              ? "You asked to delete these, so they won’t be sent."
+              ? "You asked to delete these, so they aren’t being sent."
               : offline
                 ? "You’re offline, so these can’t be sent right now."
                 : "Feedback isn’t connected, so these can’t be sent."}

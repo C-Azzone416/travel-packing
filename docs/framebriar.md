@@ -110,16 +110,27 @@ cannot leave the first account's reports for the second. A queued report is neve
 - **The page stops first.** Delivery needs the server's newest status answer to name the outbox's own account. That answer is dropped,
   and a report being sent is aborted, the moment it may be out of date: another tab says the account is ending, the page is shown
   again, the connection comes back, or a send is refused as signed out or as another account's. Nothing is sent until the next answer;
-  if none comes the page asks again every 30 seconds. A tab told that the account is ending does not believe an answer that still names
+  if none comes, or it cannot name the account, the outbox stays open but stopped and the page asks again after 30 seconds, then twice
+  as long each time, up to 10 minutes. A tab told that the account is ending does not believe an answer that still names
   that account for 10 seconds, because the message comes before the session really ends. Saving still works meanwhile.
 - **Reports from before this check** carry no owner themselves. The account database they sit in names it, so they go out under that
   account or are deleted when another one arrives. The first version's shared, owner-less database is deleted unsent.
 
-**Deleting unsent reports** (Settings, or signing out) counts only when the outbox is really empty (`unsent-delete.ts`). A mark is made
-before the delete and removed after a confirmed one. While it is there nothing of that account's is sent, in any tab or after a reload,
-no new report is saved beside the old ones, Settings says the delete failed (or could not be confirmed) with "Try deleting again", and
-the next page load repeats the delete first. The mark is one `localStorage` entry, `feedback-delete-pending-<outboxKey>` = `1`: it cannot be
-in IndexedDB, which is what just failed, and it holds no note or credential.
+**Deleting unsent reports** (Settings, or signing out) is safe across tabs through two things (`outbox.ts`):
+
+- **One lock per account** (Web Locks, `feedback-acct-<outboxKey>`). Sending a report and saving one share it; a delete has it alone. So a
+  delete is confirmed only when no tab has a report on its way. A browser without Web Locks keeps no outbox: Feedback says it can't
+  save there.
+- **One mark**, "a delete was asked for", in the same IndexedDB database as the reports. It is written first and goes in the one
+  transaction that removes the reports. Just before a report is sent, under the lock, it must still be in the database with no mark
+  there; otherwise, or if that cannot be read, it is not sent. While the mark is there no tab and no later page load sends or saves
+  anything for that account, and the next page load, save or "Try deleting again" finishes the delete. Finishing it a second time
+  deletes nothing, so a report saved since is safe.
+
+A delete that did not succeed is never called one. Settings says the reports are still here, that it could not be confirmed (both: nothing
+is sent meanwhile), or, when the browser would not store even the mark, that they may still be sent. In that last case only the open pages
+hold them back. Signing out does the same for the account it ends, and for every account kept in the browser when the page has not heard
+which one that is; it waits at most 2.5 seconds, and the mark has the rest finished before anything is sent.
 
 Cleared browser storage loses only unsent reports; the account stays connected and a second device needs no new invitation.
 The screen shows truthfully: not connected, connected, expired, ended, switched off, rate limited, offline, unavailable (including a

@@ -10,11 +10,10 @@ import {
   OUTBOX_KEY_B,
   type FakeFeedbackServer,
 } from "@/test/fake-feedback-server";
-import { makeDue, openTab, pageEvent, queuedIds, settle } from "@/test/feedback-app";
+import { deleteAsked, makeDue, openTab, pageEvent, queuedIds, settle } from "@/test/feedback-app";
 import { createMemoryIdb } from "@/test/memory-idb";
 import { clearLocalFeedbackAfterAccountClosure } from "./account-closure-cleanup";
 import { loadOutbox, type CreateOutbox } from "./FeedbackAccess";
-import { deleteMarkName, deletePending, markDelete, unmarkDelete } from "./unsent-delete";
 
 vi.mock("next/navigation", () => ({ usePathname: () => "/trips" }));
 
@@ -26,13 +25,12 @@ beforeEach(() => {
 afterEach(() => {
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
-  for (const key of [OUTBOX_KEY_A, OUTBOX_KEY_B]) unmarkDelete(key);
 });
 
-/** The real outbox, with its starts counted and its clear() held open (or made to fail) on demand. */
+/** The real outbox, with its starts counted and its clear() held open on demand. */
 function observedOutboxes() {
   const boxes: { starts: number; clears: number }[] = [];
-  const control = { gate: Promise.resolve(), fail: false };
+  const control = { gate: Promise.resolve() };
   const create: CreateOutbox = async (options) => {
     const real = (await loadOutbox(options))!;
     const seen = { starts: 0, clears: 0 };
@@ -47,7 +45,6 @@ function observedOutboxes() {
         seen.clears++;
         const result = await real.clear();
         await control.gate;
-        if (control.fail) throw new Error("storage failed");
         return result;
       },
     };
@@ -60,7 +57,9 @@ function observedOutboxes() {
   return { boxes, control, create, hold };
 }
 
-async function mount(server: FakeFeedbackServer = createFakeFeedbackServer({ status: "connected" })) {
+async function mount(
+  server: FakeFeedbackServer = createFakeFeedbackServer({ status: "connected" }),
+) {
   const outboxes = observedOutboxes();
   const tab = await openTab({ server, idb, createOutbox: outboxes.create });
   return { ...tab, outboxes };
@@ -124,12 +123,14 @@ describe("delete unsent reports", () => {
     expect(app.server.delivered).not.toContain(deleted);
   });
 
-  it("a failure reported after the delete was committed is still a delete: the outbox is read again and is empty", async () => {
-    const app = await mount();
-    app.outboxes.control.fail = true;
+  it("a failure reported after the delete was committed is still a delete: the outbox is read again and says so", async () => {
+    const { app } = await withADueReport();
+    idb.refuse.answer = true;
     let outcome: unknown;
     await act(async () => void (outcome = await app.api().clearUnsent()));
+    idb.refuse.answer = false;
     expect(outcome).toBe("deleted");
+    expect(queuedIds(idb, OUTBOX_KEY_A)).toEqual([]);
     const next = await app.save();
     await waitFor(() => expect(app.server.delivered).toEqual([next]));
   });
@@ -256,46 +257,50 @@ describe("a delete that fails before anything is committed", () => {
     await waitFor(() => expect(app.server.delivered).toEqual([next]));
   });
 
-  it("stops the other tabs of this account too, until the delete is done", async () => {
-    const { app, id } = await withADueReport();
-    const changed = () =>
-      act(async () => {
-        window.dispatchEvent(
-          new StorageEvent("storage", { key: deleteMarkName(OUTBOX_KEY_A), newValue: null }),
-        );
-      });
-    // What this tab sees when another one starts a delete.
-    markDelete(OUTBOX_KEY_A);
-    await changed();
-    makeDue(idb, OUTBOX_KEY_A);
-    await pageEvent("pageshow");
+  it("holds in every other tab and after a reload, though nobody told them", async () => {
+    const app = await mount();
+    const other = await mount(app.server);
+    app.server.failNext("reports", { kind: "network" });
+    const id = await app.save();
+    await waitFor(() => expect(app.server.count("reports")).toBe(1));
     await settle();
-    expect(app.api().deleteFailure).toBe("unknown");
-    expect(app.server.count("reports")).toBe(1);
+    idb.refuse.clear = true;
+    await act(async () => void (await app.api().clearUnsent()));
+    app.view.unmount();
 
-    unmarkDelete(OUTBOX_KEY_A);
-    await changed();
-    expect(app.api().deleteFailure).toBeNull();
-    await waitFor(() => expect(app.server.delivered).toEqual([id]));
+    await nudge(other);
+    expect(queuedIds(idb, OUTBOX_KEY_A)).toEqual([id]);
+    expect(app.server.count("reports")).toBe(1);
+    // Nor does the other tab add to them.
+    expect((await other.trySave()).outcome).toEqual({ ok: false, reason: "unavailable" });
+
+    idb.refuse.clear = false;
+    const next = await other.save();
+    await waitFor(() => expect(app.server.delivered).toEqual([next]));
   });
 
-  it("holds in this page even when the browser will not store the mark", async () => {
-    const { app } = await withADueReport();
-    idb.refuse.clear = true;
-    vi.spyOn(Storage.prototype, "setItem").mockImplementation(() => {
-      throw new Error("blocked");
-    });
-    await act(async () => void (await app.api().clearUnsent()));
-    expect(app.api().deleteFailure).toBe("kept");
+  it("promises nothing when the browser stores not even the wish, holds in this page, and asks again on a repeat", async () => {
+    const { app, id } = await withADueReport();
+    idb.refuse.write = true;
+    let outcome: unknown;
+    await act(async () => void (outcome = await app.api().clearUnsent()));
+    expect(outcome).toBe("failed");
+    expect(app.api().deleteFailure).toBe("failed");
+    expect(queuedIds(idb, OUTBOX_KEY_A)).toEqual([id]);
+    idb.refuse.write = false;
     await nudge(app);
     expect(app.server.count("reports")).toBe(1);
+
+    await act(async () => void (outcome = await app.api().clearUnsent()));
+    expect(outcome).toBe("deleted");
+    expect(queuedIds(idb, OUTBOX_KEY_A)).toEqual([]);
   });
 
   it("at sign-out: the reports are deleted, not sent, the next time this account signs in here", async () => {
     const { app } = await withADueReport();
     idb.refuse.clear = idb.refuse.deleteDatabase = true;
     await act(() => app.api().clearLocal());
-    expect(deletePending(OUTBOX_KEY_A)).toBe(true);
+    expect(deleteAsked(idb, OUTBOX_KEY_A)).toBe(true);
     app.view.unmount();
 
     idb.refuse.clear = idb.refuse.deleteDatabase = false;
@@ -304,6 +309,47 @@ describe("a delete that fails before anything is committed", () => {
     await waitFor(() => expect(queuedIds(idb, OUTBOX_KEY_A)).toEqual([]));
     await settle();
     expect(app.server.count("reports")).toBe(1);
-    expect(deletePending(OUTBOX_KEY_A)).toBe(false);
+    expect(deleteAsked(idb, OUTBOX_KEY_A)).toBe(false);
+  });
+});
+
+describe("signing out before the outbox is open", () => {
+  /** A page whose outbox has not opened yet, over a report left from an earlier visit. */
+  async function openingPage(statusFetch?: typeof fetch) {
+    const { app, id } = await withADueReport();
+    app.view.unmount();
+    let open!: () => void;
+    const gate = new Promise<void>((done) => (open = done));
+    const page = openTab({
+      server: app.server,
+      idb,
+      fetchImpl: statusFetch,
+      ready: false,
+      createOutbox: async (options) => {
+        await gate;
+        return loadOutbox(options);
+      },
+    });
+    return { app, id, page: await page, open };
+  }
+
+  it("deletes the reports left from an earlier visit, and opens no outbox afterwards", async () => {
+    const { app, page, open } = await openingPage();
+    await waitFor(() => expect(page.api().scopeKey).toBe(OUTBOX_KEY_A));
+    await act(() => page.api().clearLocal());
+    expect(queuedIds(idb, OUTBOX_KEY_A)).toEqual([]);
+    open();
+    await pageEvent("pageshow");
+    await settle();
+    expect((await page.trySave()).outcome).toEqual({ ok: false, reason: "unavailable" });
+    expect(app.server.count("reports")).toBe(1);
+  });
+
+  it("does so even if the page never heard who is signed in", async () => {
+    const silent = (() => new Promise<Response>(() => undefined)) as unknown as typeof fetch;
+    const { page } = await openingPage(silent);
+    expect(page.api().scopeKey).toBeNull();
+    await act(() => page.api().clearLocal());
+    expect(queuedIds(idb, OUTBOX_KEY_A)).toEqual([]);
   });
 });
