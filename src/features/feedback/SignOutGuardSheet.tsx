@@ -44,8 +44,10 @@ export function SignOutGuardSheet({ open, onStay, signOutNow }: SignOutGuardShee
   /** What the last Send now came to when it did not finish the job: `tap` counts the failures in a row (it also re-keys the message). */
   const [outcome, setOutcome] = useState<{ attempted: boolean; tap: number } | null>(null);
   const failed = outcome !== null;
-  /** The sign-out itself failed. `dropped`: reports were still unsent when it was tried. */
-  const [stranded, setStranded] = useState<{ dropped: boolean } | null>(null);
+  /** The sign-out itself failed. */
+  const [stranded, setStranded] = useState(false);
+  /** A sign-out was tried with reports unsent. Kept until "Stay signed in": an empty outbox after that does not mean they were sent. */
+  const [dropped, setDropped] = useState(false);
   const tryAgain = useRef<HTMLButtonElement>(null);
   const stay = useRef<HTMLButtonElement>(null);
 
@@ -55,7 +57,7 @@ export function SignOutGuardSheet({ open, onStay, signOutNow }: SignOutGuardShee
   // Reports the person asked to delete are never sent, so there is nothing to offer but leaving (which deletes them) or staying.
   const deleting = fb.deleteFailure !== null;
   const canSend = !offline && connected && !deleting;
-  const allSent = phase === "idle" && unsent === 0;
+  const allSent = unsent === 0 && (phase === "idle" || dropped);
   const busy = phase !== "idle";
 
   // The busy button kept focus (aria-disabled), so after a partial failure Try again takes it back. If Send now vanishes (the
@@ -67,15 +69,15 @@ export function SignOutGuardSheet({ open, onStay, signOutNow }: SignOutGuardShee
     } else stay.current?.focus();
   }, [open, phase, failed, canSend]);
 
-  async function leave(dropped: boolean) {
-    setStranded(null);
+  async function leave() {
+    setStranded(false);
     try {
       await signOutNow();
     } catch (error) {
       setPhase("idle");
       if (isRedirect(error)) return;
       setOutcome(null);
-      setStranded({ dropped });
+      setStranded(true);
     }
   }
 
@@ -90,7 +92,7 @@ export function SignOutGuardSheet({ open, onStay, signOutNow }: SignOutGuardShee
     ]);
     if (result.remaining === 0) {
       setPhase("sent");
-      await leave(false);
+      await leave();
       return;
     }
     setOutcome({ attempted: result.attempted, tap: taps + 1 });
@@ -100,13 +102,15 @@ export function SignOutGuardSheet({ open, onStay, signOutNow }: SignOutGuardShee
   async function signOutAnyway() {
     if (busy) return;
     setPhase("leaving");
-    await leave(unsent > 0);
+    if (unsent > 0) setDropped(true);
+    await leave();
   }
 
   function stayNow() {
     if (busy) return;
     setOutcome(null);
-    setStranded(null);
+    setStranded(false);
+    setDropped(false);
     onStay();
   }
 
@@ -125,7 +129,7 @@ export function SignOutGuardSheet({ open, onStay, signOutNow }: SignOutGuardShee
       actions={
         <>
           <Button variant={allSent ? "primary" : "danger"} {...dim} onClick={signOutAnyway}>
-            {allSent ? "Sign out" : phase === "leaving" ? "Signing out…" : "Sign out anyway"}
+            {phase === "leaving" ? "Signing out…" : allSent ? "Sign out" : "Sign out anyway"}
           </Button>
           <Button
             ref={stay}
@@ -151,7 +155,7 @@ export function SignOutGuardSheet({ open, onStay, signOutNow }: SignOutGuardShee
     >
       <div className="sign-out-guard">
         {/* After a failed sign-out an empty outbox does not mean anything was sent. */}
-        {allSent && stranded?.dropped ? null : (
+        {allSent && dropped ? null : (
           <p>{allSent ? "Everything has sent. You can sign out." : reportsText(unsent)}</p>
         )}
         {allSent ? null : (
@@ -174,7 +178,7 @@ export function SignOutGuardSheet({ open, onStay, signOutNow }: SignOutGuardShee
           {stranded ? (
             <p className="auth-error">
               <span aria-hidden="true">⚠ </span>
-              {stranded.dropped
+              {dropped
                 ? "We couldn’t sign you out. Reports that hadn’t sent weren’t delivered, and may already be deleted from this device."
                 : "We couldn’t sign you out. Try again."}
             </p>

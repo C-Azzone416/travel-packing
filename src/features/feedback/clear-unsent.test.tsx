@@ -424,7 +424,7 @@ describe("signing out before the outbox is open", () => {
     open();
     await pageEvent("pageshow");
     await settle();
-    expect((await page.trySave()).outcome).toEqual({ ok: false, reason: "unavailable" });
+    expect((await page.trySave()).outcome).toEqual({ ok: false, reason: "closed" });
     expect(app.server.count("reports")).toBe(1);
   });
 
@@ -447,7 +447,7 @@ describe("a sign-out that fails", () => {
   it("lets feedback be saved and sent again without a reload", async () => {
     const app = await mount();
     const resume = await signOutLocally(app);
-    expect((await app.trySave()).outcome).toEqual({ ok: false, reason: "unavailable" });
+    expect((await app.trySave()).outcome).toEqual({ ok: false, reason: "closed" });
 
     await act(async () => resume());
     await waitFor(() => expect(app.outboxes.boxes).toHaveLength(2));

@@ -494,6 +494,32 @@ describe("when saving does not work", () => {
     }
   });
 
+  it("after a sign-out that stays closed: says to reload, not that storage is full", async () => {
+    const user = userEvent.setup();
+    let api!: ReturnType<typeof useFeedbackAccess>;
+    function Probe() {
+      api = useFeedbackAccess();
+      return null;
+    }
+    render(
+      <ToastProvider>
+        <FeedbackAccessProvider {...providerProps(serverStub(), outboxStub().create)}>
+          <FeedbackButton />
+          <Probe />
+        </FeedbackAccessProvider>
+      </ToastProvider>,
+    );
+    await waitFor(() => expect(feedbackButton()).toHaveProperty("disabled", false));
+    await act(async () => void (await api.clearLocal()));
+    const dialog = await openSheet(user);
+    await user.type(within(dialog).getByLabelText(COPY.notesLabel), "after sign-out");
+    await user.click(within(dialog).getByRole("button", { name: "Send" }));
+    const alert = await within(dialog).findByRole("alert");
+    expect(alert.textContent).toContain(COPY.closed);
+    expect(alert.textContent).not.toContain("Free up space");
+    expect(within(dialog).getByRole("button", { name: "Copy my notes" })).toBeTruthy();
+  });
+
   it("unavailable: says nothing was saved and offers Copy my notes", async () => {
     const user = userEvent.setup();
     const writeText = vi.fn(async () => undefined);

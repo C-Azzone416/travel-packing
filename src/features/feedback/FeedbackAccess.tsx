@@ -82,7 +82,10 @@ export interface OutboxView {
 /** What saving a reviewed report on this device came to (design's #129 section 4.1). */
 export type SaveOutcome =
   | { ok: true; id: string }
-  | { ok: false; reason: "full" | "unsupported" | "unavailable" | "uncertain" | "cancelled" };
+  | {
+      ok: false;
+      reason: "full" | "unsupported" | "closed" | "unavailable" | "uncertain" | "cancelled";
+    };
 
 export type ReportContext = ReturnType<typeof reportContext>;
 
@@ -791,6 +794,8 @@ function EnabledFeedbackAccessProvider({
     async (prepared, signal) => {
       // No Web Locks, no outbox, ever: that is not a matter of freeing up space.
       if (!canGuard()) return { ok: false, reason: "unsupported" };
+      // Closed by a sign-out: storage is not the problem, and only a reload opens it again.
+      if (left.current) return { ok: false, reason: "closed" };
       const entry = boxRef.current;
       if (!entry?.box) return { ok: false, reason: "unavailable" };
       const { key, box } = entry;

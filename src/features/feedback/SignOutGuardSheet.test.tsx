@@ -157,6 +157,31 @@ describe.each<Entry>(["nav", "settings"])("sign-out warning from %s", (entry) =>
     expect(screen.queryByText(/couldn’t sign you out/)).toBeNull();
   });
 
+  it("never says deleted reports were sent after a second failure", async () => {
+    const t = await setup({ entry, unsent: 1 });
+    t.signOut.mockRejectedValueOnce(new Error("network"));
+    await t.user.click(signOutButton());
+    await t.user.click(await screen.findByRole("button", { name: "Sign out anyway" }));
+    await t.outbox.status({ items: 0 });
+    let fail!: () => void;
+    t.signOut.mockImplementationOnce(
+      () => new Promise<void>((_, reject) => (fail = () => reject(new Error("network")))),
+    );
+    const nothingClaimed = () => {
+      expect(screen.queryByText(/Everything has sent/)).toBeNull();
+      expect(screen.queryByText(/0 reports/)).toBeNull();
+    };
+    await t.user.click(
+      await within(screen.getByRole("dialog")).findByRole("button", { name: "Sign out" }),
+    );
+    // While the second try is under way.
+    expect(screen.getByRole("button", { name: "Signing out…" })).toBeTruthy();
+    nothingClaimed();
+    await act(async () => fail());
+    expect(await screen.findByText(/Reports that hadn’t sent weren’t delivered/)).toBeTruthy();
+    nothingClaimed();
+  });
+
   it("says nothing failed when the sign-out redirects", async () => {
     const t = await setup({ entry, unsent: 1 });
     t.signOut.mockImplementationOnce(async () => redirect("/sign-in"));
